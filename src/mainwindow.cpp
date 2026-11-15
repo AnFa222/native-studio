@@ -233,6 +233,8 @@ MainWindow::MainWindow(QWidget *parent)
     setWindowTitle(tr("Native Studio"));
     resize(1200, 760);
     setAcceptDrops(true);
+    setDockOptions(QMainWindow::AnimatedDocks | QMainWindow::AllowNestedDocks
+                   | QMainWindow::AllowTabbedDocks);
 
     m_tabs->setObjectName(QStringLiteral("editorTabs"));
     configureEditorGroup(m_tabs);
@@ -510,6 +512,9 @@ bool MainWindow::showExtensionView(const QString &viewId)
     auto *dock = new QDockWidget(info.title, this);
     dock->setObjectName(info.dockObjectName);
     dock->setProperty("extensionViewId", viewId);
+    dock->setAllowedAreas(Qt::AllDockWidgetAreas);
+    dock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable
+                      | QDockWidget::DockWidgetFloatable);
     QWidget *view = m_extensionManager->createView(viewId, dock, m_projectDirectory);
     if (!view) {
         delete dock;

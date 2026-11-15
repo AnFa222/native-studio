@@ -530,6 +530,12 @@ void EditorTests::pythonDebuggerStepsAndRemoves()
     QVERIFY(window.showExtensionView(QStringLiteral("python.debugger")));
     auto *debugger = window.findChild<QWidget *>(QStringLiteral("pythonDebugger"));
     QVERIFY(debugger != nullptr);
+    auto *debuggerDock = window.findChild<QDockWidget *>(QStringLiteral("pythonDebuggerDock"));
+    QVERIFY(debuggerDock != nullptr);
+    QCOMPARE(debuggerDock->allowedAreas(), Qt::AllDockWidgetAreas);
+    QVERIFY(debuggerDock->features().testFlag(QDockWidget::DockWidgetMovable));
+    window.addDockWidget(Qt::LeftDockWidgetArea, debuggerDock);
+    QCOMPARE(window.dockWidgetArea(debuggerDock), Qt::LeftDockWidgetArea);
     auto *start = debugger->findChild<QToolButton *>(QStringLiteral("pythonDebuggerStart"));
     auto *continueButton = debugger->findChild<QToolButton *>(
         QStringLiteral("pythonDebuggerContinue"));
