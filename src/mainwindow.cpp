@@ -55,6 +55,12 @@
 
 #include <functional>
 
+#ifdef Q_OS_WIN
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
 namespace {
 constexpr auto editorTabMimeType = "application/x-native-studio-editor-tab";
 
@@ -552,7 +558,12 @@ void MainWindow::enableExtensionDockDropFallback(QDockWidget *dock)
             releasePoll->stop();
             return;
         }
-        dockFloatingExtensionAtCursor(dock);
+#ifdef Q_OS_WIN
+        const bool dragActive = (::GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+#else
+        const bool dragActive = QApplication::mouseButtons().testFlag(Qt::LeftButton);
+#endif
+        if (!dragActive) dockFloatingExtensionAtCursor(dock);
     });
     QTimer::singleShot(0, dock, [dock, releasePoll] {
         if (dock->isFloating()) releasePoll->start();
