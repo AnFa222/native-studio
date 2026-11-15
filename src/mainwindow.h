@@ -131,6 +131,8 @@ private:
     void restoreSession();
     void restoreNextSessionDocument();
     void applyStoredKeybindings();
+    void enableExtensionDockDropFallback(QDockWidget *dock);
+    void dockFloatingExtensionAtCursor(QDockWidget *dock);
     TerminalWidget *createTerminal(const QString &title, const QString &program = {},
                                    const QStringList &arguments = {});
     void updateTerminalCloseButtons();

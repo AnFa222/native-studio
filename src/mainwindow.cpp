@@ -17,6 +17,7 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QCheckBox>
+#include <QCursor>
 #include <QDir>
 #include <QDockWidget>
 #include <QDrag>
@@ -515,6 +516,7 @@ bool MainWindow::showExtensionView(const QString &viewId)
     dock->setAllowedAreas(Qt::AllDockWidgetAreas);
     dock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable
                       | QDockWidget::DockWidgetFloatable);
+    enableExtensionDockDropFallback(dock);
     QWidget *view = m_extensionManager->createView(viewId, dock, m_projectDirectory);
     if (!view) {
         delete dock;
@@ -528,6 +530,80 @@ bool MainWindow::showExtensionView(const QString &viewId)
     dock->show();
     dock->raise();
     return true;
+}
+
+void MainWindow::enableExtensionDockDropFallback(QDockWidget *dock)
+{
+    auto *releasePoll = new QTimer(dock);
+    releasePoll->setObjectName(QStringLiteral("extensionDockReleasePoll"));
+    releasePoll->setInterval(32);
+
+    connect(dock, &QDockWidget::topLevelChanged, this,
+            [dock, releasePoll](bool floating) {
+        if (!floating) {
+            releasePoll->stop();
+            return;
+        }
+        releasePoll->start();
+    });
+
+    connect(releasePoll, &QTimer::timeout, this, [this, dock, releasePoll] {
+        if (!dock->isFloating()) {
+            releasePoll->stop();
+            return;
+        }
+        dockFloatingExtensionAtCursor(dock);
+    });
+    QTimer::singleShot(0, dock, [dock, releasePoll] {
+        if (dock->isFloating()) releasePoll->start();
+    });
+}
+
+void MainWindow::dockFloatingExtensionAtCursor(QDockWidget *dock)
+{
+    if (!dock || !dock->isFloating()) return;
+
+    const QPoint cursor = QCursor::pos();
+    const QRect floatingRect(dock->mapToGlobal(QPoint()), dock->size());
+    const QRect titleStrip(floatingRect.left() - 8, floatingRect.top() - 48,
+                           floatingRect.width() + 16, 64);
+    if (!titleStrip.contains(cursor)) return;
+    QDockWidget *target = nullptr;
+    QRect targetRect;
+    for (QDockWidget *candidate : findChildren<QDockWidget *>()) {
+        if (candidate == dock || candidate->isFloating() || !candidate->isVisible()) continue;
+        const Qt::DockWidgetArea area = dockWidgetArea(candidate);
+        if (area == Qt::NoDockWidgetArea) continue;
+        const QRect rect(candidate->mapToGlobal(QPoint()), candidate->size());
+        if (!rect.contains(cursor)) continue;
+        if (!target || rect.width() * rect.height() < targetRect.width() * targetRect.height()) {
+            target = candidate;
+            targetRect = rect;
+        }
+    }
+    if (!target) return;
+
+    const Qt::DockWidgetArea area = dockWidgetArea(target);
+    const QPoint local = cursor - targetRect.topLeft();
+    const double horizontal = targetRect.width() > 0
+        ? static_cast<double>(local.x()) / targetRect.width() : 0.5;
+    const double vertical = targetRect.height() > 0
+        ? static_cast<double>(local.y()) / targetRect.height() : 0.5;
+
+    addDockWidget(area, dock);
+    if (vertical < 0.4) {
+        splitDockWidget(dock, target, Qt::Vertical);
+    } else if (vertical > 0.6) {
+        splitDockWidget(target, dock, Qt::Vertical);
+    } else if (horizontal < 0.25) {
+        splitDockWidget(dock, target, Qt::Horizontal);
+    } else if (horizontal > 0.75) {
+        splitDockWidget(target, dock, Qt::Horizontal);
+    } else {
+        tabifyDockWidget(target, dock);
+    }
+    dock->show();
+    dock->raise();
 }
 
 void MainWindow::setExtensionFileDecorations(
