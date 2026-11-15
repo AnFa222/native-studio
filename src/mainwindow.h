@@ -23,6 +23,7 @@ class QSplitter;
 class TerminalWidget;
 class QTreeView;
 class QToolButton;
+class QWidget;
 class ProjectSearchWidget;
 struct ExplorerFileDecoration;
 
@@ -131,8 +132,13 @@ private:
     void restoreSession();
     void restoreNextSessionDocument();
     void applyStoredKeybindings();
-    void enableExtensionDockDropFallback(QDockWidget *dock);
-    void dockFloatingExtensionAtCursor(QDockWidget *dock);
+    void configureDockWidget(QDockWidget *dock);
+    void beginDockDrag(QDockWidget *dock);
+    void finishDockDrag(QDockWidget *dock, Qt::DropAction result,
+                        const QPoint &globalPosition);
+    [[nodiscard]] QDockWidget *dockAt(const QPoint &position, QDockWidget *exclude) const;
+    [[nodiscard]] QRect dockDropGeometry(const QPoint &position) const;
+    bool placeDockWidget(QDockWidget *dock, const QPoint &position);
     TerminalWidget *createTerminal(const QString &title, const QString &program = {},
                                    const QStringList &arguments = {});
     void updateTerminalCloseButtons();
@@ -157,6 +163,10 @@ private:
     QDockWidget *m_outlineDock = nullptr;
     QTreeWidget *m_outlineTree = nullptr;
     QDockWidget *m_searchDock = nullptr;
+    QWidget *m_dockDropOverlay = nullptr;
+    QDockWidget *m_draggedDock = nullptr;
+    QPoint m_pendingDockDrop;
+    bool m_hasPendingDockDrop = false;
     ProjectSearchWidget *m_projectSearch = nullptr;
     QAction *m_runAction = nullptr;
     QAction *m_closeProjectAction = nullptr;

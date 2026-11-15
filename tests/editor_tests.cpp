@@ -533,9 +533,12 @@ void EditorTests::pythonDebuggerStepsAndRemoves()
     auto *debuggerDock = window.findChild<QDockWidget *>(QStringLiteral("pythonDebuggerDock"));
     QVERIFY(debuggerDock != nullptr);
     QCOMPARE(debuggerDock->allowedAreas(), Qt::AllDockWidgetAreas);
-    QVERIFY(debuggerDock->features().testFlag(QDockWidget::DockWidgetMovable));
+    QVERIFY(!debuggerDock->features().testFlag(QDockWidget::DockWidgetMovable));
+    QVERIFY(debuggerDock->titleBarWidget() != nullptr);
+    QCOMPARE(debuggerDock->titleBarWidget()->objectName(),
+             QStringLiteral("nativeDockTitleBar"));
     QVERIFY(debuggerDock->findChild<QObject *>(
-        QStringLiteral("extensionDockReleasePoll")) != nullptr);
+        QStringLiteral("extensionDockReleasePoll")) == nullptr);
     window.addDockWidget(Qt::LeftDockWidgetArea, debuggerDock);
     QCOMPARE(window.dockWidgetArea(debuggerDock), Qt::LeftDockWidgetArea);
     auto *start = debugger->findChild<QToolButton *>(QStringLiteral("pythonDebuggerStart"));

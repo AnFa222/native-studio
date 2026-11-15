@@ -22,6 +22,8 @@
 #include <QDockWidget>
 #include <QDrag>
 #include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QEvent>
 #include <QFileDialog>
@@ -36,12 +38,14 @@
 #include <QMouseEvent>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPaintEvent>
 #include <QPalette>
 #include <QPixmap>
 #include <QPushButton>
 #include <QStatusBar>
 #include <QSettings>
 #include <QSplitter>
+#include <QStyle>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTextBlock>
@@ -54,15 +58,173 @@
 #include <QVBoxLayout>
 
 #include <functional>
-
-#ifdef Q_OS_WIN
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#endif
+#include <limits>
 
 namespace {
 constexpr auto editorTabMimeType = "application/x-native-studio-editor-tab";
+constexpr auto dockWidgetMimeType = "application/x-native-studio-dock-widget";
+
+class DockDropOverlay final : public QWidget
+{
+public:
+    using MoveHandler = std::function<QRect(const QPoint &)>;
+    using DropHandler = std::function<void(const QPoint &)>;
+
+    explicit DockDropOverlay(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        setObjectName(QStringLiteral("dockDropOverlay"));
+        setAcceptDrops(true);
+        setAttribute(Qt::WA_TransparentForMouseEvents, false);
+        hide();
+    }
+
+    void setHandlers(MoveHandler moveHandler, DropHandler dropHandler)
+    {
+        m_moveHandler = std::move(moveHandler);
+        m_dropHandler = std::move(dropHandler);
+    }
+
+    void clearPreview()
+    {
+        m_preview = {};
+        update();
+    }
+
+protected:
+    void dragEnterEvent(QDragEnterEvent *event) override
+    {
+        if (!event->mimeData()->hasFormat(dockWidgetMimeType)) return;
+        event->setDropAction(Qt::MoveAction);
+        event->accept();
+    }
+
+    void dragMoveEvent(QDragMoveEvent *event) override
+    {
+        if (!event->mimeData()->hasFormat(dockWidgetMimeType)) return;
+        m_preview = m_moveHandler ? m_moveHandler(event->position().toPoint()) : QRect{};
+        update();
+        event->setDropAction(Qt::MoveAction);
+        event->accept();
+    }
+
+    void dragLeaveEvent(QDragLeaveEvent *event) override
+    {
+        clearPreview();
+        event->accept();
+    }
+
+    void dropEvent(QDropEvent *event) override
+    {
+        if (!event->mimeData()->hasFormat(dockWidgetMimeType)) return;
+        if (!m_preview.isValid()) {
+            event->ignore();
+            return;
+        }
+        if (m_dropHandler) m_dropHandler(event->position().toPoint());
+        clearPreview();
+        event->setDropAction(Qt::MoveAction);
+        event->accept();
+    }
+
+    void paintEvent(QPaintEvent *event) override
+    {
+        QWidget::paintEvent(event);
+        if (!m_preview.isValid()) return;
+        QPainter painter(this);
+        painter.setPen(QPen(QColor(88, 166, 255), 2));
+        painter.setBrush(QColor(31, 111, 235, 70));
+        painter.drawRoundedRect(m_preview.adjusted(1, 1, -2, -2), 5, 5);
+    }
+
+private:
+    QRect m_preview;
+    MoveHandler m_moveHandler;
+    DropHandler m_dropHandler;
+};
+
+class DockTitleBar final : public QWidget
+{
+public:
+    using BeginHandler = std::function<void(QDockWidget *)>;
+    using FinishHandler = std::function<void(QDockWidget *, Qt::DropAction, const QPoint &)>;
+
+    DockTitleBar(QDockWidget *dock, BeginHandler beginHandler, FinishHandler finishHandler)
+        : QWidget(dock), m_dock(dock), m_beginHandler(std::move(beginHandler)),
+          m_finishHandler(std::move(finishHandler))
+    {
+        setObjectName(QStringLiteral("nativeDockTitleBar"));
+        setCursor(Qt::SizeAllCursor);
+        auto *layout = new QHBoxLayout(this);
+        layout->setContentsMargins(10, 5, 5, 5);
+        layout->setSpacing(4);
+        m_title = new QLabel(dock->windowTitle(), this);
+        m_title->setObjectName(QStringLiteral("nativeDockTitle"));
+        layout->addWidget(m_title, 1);
+
+        auto *floatButton = new QToolButton(this);
+        floatButton->setObjectName(QStringLiteral("dockFloatButton"));
+        floatButton->setAutoRaise(true);
+        floatButton->setIcon(style()->standardIcon(QStyle::SP_TitleBarNormalButton));
+        floatButton->setToolTip(tr("Float or restore panel"));
+        floatButton->setCursor(Qt::ArrowCursor);
+        layout->addWidget(floatButton);
+
+        auto *closeButton = new QToolButton(this);
+        closeButton->setObjectName(QStringLiteral("dockCloseButton"));
+        closeButton->setAutoRaise(true);
+        closeButton->setIcon(style()->standardIcon(QStyle::SP_TitleBarCloseButton));
+        closeButton->setToolTip(tr("Close panel"));
+        closeButton->setCursor(Qt::ArrowCursor);
+        layout->addWidget(closeButton);
+
+        connect(dock, &QDockWidget::windowTitleChanged, m_title, &QLabel::setText);
+        connect(closeButton, &QToolButton::clicked, dock, &QDockWidget::close);
+        connect(floatButton, &QToolButton::clicked, this, [dock] {
+            dock->setFloating(!dock->isFloating());
+            dock->show();
+        });
+    }
+
+protected:
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::LeftButton) m_pressPosition = event->position().toPoint();
+        QWidget::mousePressEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (!(event->buttons() & Qt::LeftButton)
+            || (event->position().toPoint() - m_pressPosition).manhattanLength()
+                < QApplication::startDragDistance()) {
+            QWidget::mouseMoveEvent(event);
+            return;
+        }
+        if (m_beginHandler) m_beginHandler(m_dock);
+        auto *mime = new QMimeData;
+        mime->setData(dockWidgetMimeType, m_dock->objectName().toUtf8());
+        QDrag drag(this);
+        drag.setMimeData(mime);
+        const Qt::DropAction result = drag.exec(Qt::MoveAction);
+        if (m_finishHandler) m_finishHandler(m_dock, result, QCursor::pos());
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::LeftButton) {
+            m_dock->setFloating(!m_dock->isFloating());
+            m_dock->show();
+        }
+        QWidget::mouseDoubleClickEvent(event);
+    }
+
+private:
+    QDockWidget *m_dock = nullptr;
+    QLabel *m_title = nullptr;
+    QPoint m_pressPosition;
+    BeginHandler m_beginHandler;
+    FinishHandler m_finishHandler;
+};
 
 class FileTabBar final : public QTabBar
 {
@@ -250,6 +412,15 @@ MainWindow::MainWindow(QWidget *parent)
     m_editorSplitter->installEventFilter(this);
     setCentralWidget(m_editorSplitter);
 
+    auto *dockOverlay = new DockDropOverlay(this);
+    dockOverlay->setHandlers(
+        [this](const QPoint &position) { return dockDropGeometry(position); },
+        [this](const QPoint &position) {
+            m_pendingDockDrop = position;
+            m_hasPendingDockDrop = true;
+        });
+    m_dockDropOverlay = dockOverlay;
+
     connect(m_projectExplorer, &ProjectExplorer::fileActivated, this, &MainWindow::openFile);
     connect(m_projectExplorer, &ProjectExplorer::openFolderRequested, this, &MainWindow::chooseProject);
 
@@ -259,6 +430,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_projectExplorerDock->toggleViewAction()->setText(tr("Explorer"));
     m_projectExplorerDock->setWidget(m_projectExplorer);
     m_projectExplorerDock->setMinimumWidth(260);
+    configureDockWidget(m_projectExplorerDock);
     addDockWidget(Qt::LeftDockWidgetArea, m_projectExplorerDock);
 
     m_terminalDock = new QDockWidget(tr("TERMINAL"), this);
@@ -288,6 +460,7 @@ MainWindow::MainWindow(QWidget *parent)
     });
     m_terminalDock->setWidget(m_terminalTabs);
     m_terminalDock->setMinimumHeight(160);
+    configureDockWidget(m_terminalDock);
     addDockWidget(Qt::BottomDockWidgetArea, m_terminalDock);
 
     m_problemsTree = new QTreeWidget(this);
@@ -303,6 +476,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_problemsDock->setObjectName(QStringLiteral("problemsDock"));
     m_problemsDock->setWidget(m_problemsTree);
     m_problemsDock->setMinimumHeight(140);
+    configureDockWidget(m_problemsDock);
     addDockWidget(Qt::BottomDockWidgetArea, m_problemsDock);
     tabifyDockWidget(m_terminalDock, m_problemsDock);
     m_problemsDock->hide();
@@ -328,6 +502,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_outlineDock = new QDockWidget(tr("OUTLINE"), this);
     m_outlineDock->setObjectName(QStringLiteral("outlineDock"));
     m_outlineDock->setWidget(m_outlineTree);
+    configureDockWidget(m_outlineDock);
     addDockWidget(Qt::RightDockWidgetArea, m_outlineDock);
     m_outlineDock->hide();
     connect(m_outlineTree, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item) {
@@ -519,10 +694,7 @@ bool MainWindow::showExtensionView(const QString &viewId)
     auto *dock = new QDockWidget(info.title, this);
     dock->setObjectName(info.dockObjectName);
     dock->setProperty("extensionViewId", viewId);
-    dock->setAllowedAreas(Qt::AllDockWidgetAreas);
-    dock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable
-                      | QDockWidget::DockWidgetFloatable);
-    enableExtensionDockDropFallback(dock);
+    configureDockWidget(dock);
     QWidget *view = m_extensionManager->createView(viewId, dock, m_projectDirectory);
     if (!view) {
         delete dock;
@@ -538,83 +710,127 @@ bool MainWindow::showExtensionView(const QString &viewId)
     return true;
 }
 
-void MainWindow::enableExtensionDockDropFallback(QDockWidget *dock)
+void MainWindow::configureDockWidget(QDockWidget *dock)
 {
-    auto *releasePoll = new QTimer(dock);
-    releasePoll->setObjectName(QStringLiteral("extensionDockReleasePoll"));
-    releasePoll->setInterval(32);
-
-    connect(dock, &QDockWidget::topLevelChanged, this,
-            [dock, releasePoll](bool floating) {
-        if (!floating) {
-            releasePoll->stop();
-            return;
-        }
-        releasePoll->start();
-    });
-
-    connect(releasePoll, &QTimer::timeout, this, [this, dock, releasePoll] {
-        if (!dock->isFloating()) {
-            releasePoll->stop();
-            return;
-        }
-#ifdef Q_OS_WIN
-        const bool dragActive = (::GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-#else
-        const bool dragActive = QApplication::mouseButtons().testFlag(Qt::LeftButton);
-#endif
-        if (!dragActive) dockFloatingExtensionAtCursor(dock);
-    });
-    QTimer::singleShot(0, dock, [dock, releasePoll] {
-        if (dock->isFloating()) releasePoll->start();
-    });
+    if (!dock) return;
+    dock->setAllowedAreas(Qt::AllDockWidgetAreas);
+    // Native QDockWidget movement can re-enter the Windows move loop while extensions
+    // rebuild their views. All movement is instead handled by DockTitleBar's Qt drag.
+    dock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetFloatable);
+    dock->setTitleBarWidget(new DockTitleBar(
+        dock,
+        [this](QDockWidget *dragged) { beginDockDrag(dragged); },
+        [this](QDockWidget *dragged, Qt::DropAction result, const QPoint &globalPosition) {
+            finishDockDrag(dragged, result, globalPosition);
+        }));
 }
 
-void MainWindow::dockFloatingExtensionAtCursor(QDockWidget *dock)
+void MainWindow::beginDockDrag(QDockWidget *dock)
 {
-    if (!dock || !dock->isFloating()) return;
+    if (!dock || !m_dockDropOverlay) return;
+    m_draggedDock = dock;
+    m_hasPendingDockDrop = false;
+    m_dockDropOverlay->setGeometry(rect());
+    m_dockDropOverlay->show();
+    m_dockDropOverlay->raise();
+}
 
-    const QPoint cursor = QCursor::pos();
-    const QRect floatingRect(dock->mapToGlobal(QPoint()), dock->size());
-    const QRect titleStrip(floatingRect.left() - 8, floatingRect.top() - 48,
-                           floatingRect.width() + 16, 64);
-    if (!titleStrip.contains(cursor)) return;
+void MainWindow::finishDockDrag(QDockWidget *dock, Qt::DropAction result,
+                                const QPoint &globalPosition)
+{
+    if (m_dockDropOverlay) m_dockDropOverlay->hide();
+    const bool droppedInIde = result == Qt::MoveAction && m_hasPendingDockDrop;
+    if (droppedInIde) {
+        // Mutate Qt's dock tree only after QDrag::exec() has returned.
+        placeDockWidget(dock, m_pendingDockDrop);
+    } else if (dock) {
+        dock->setFloating(true);
+        dock->move(globalPosition - QPoint(dock->width() / 2, 18));
+        dock->show();
+        dock->raise();
+    }
+    m_draggedDock = nullptr;
+    m_hasPendingDockDrop = false;
+}
+
+QDockWidget *MainWindow::dockAt(const QPoint &position, QDockWidget *exclude) const
+{
     QDockWidget *target = nullptr;
-    QRect targetRect;
+    int smallestArea = std::numeric_limits<int>::max();
     for (QDockWidget *candidate : findChildren<QDockWidget *>()) {
-        if (candidate == dock || candidate->isFloating() || !candidate->isVisible()) continue;
-        const Qt::DockWidgetArea area = dockWidgetArea(candidate);
-        if (area == Qt::NoDockWidgetArea) continue;
-        const QRect rect(candidate->mapToGlobal(QPoint()), candidate->size());
-        if (!rect.contains(cursor)) continue;
-        if (!target || rect.width() * rect.height() < targetRect.width() * targetRect.height()) {
+        if (candidate == exclude || candidate->isFloating() || !candidate->isVisible()) continue;
+        if (dockWidgetArea(candidate) == Qt::NoDockWidgetArea) continue;
+        const QRect candidateRect(candidate->mapTo(
+            const_cast<MainWindow *>(this), QPoint()), candidate->size());
+        if (!candidateRect.contains(position)) continue;
+        const int area = candidateRect.width() * candidateRect.height();
+        if (area < smallestArea) {
             target = candidate;
-            targetRect = rect;
+            smallestArea = area;
         }
     }
-    if (!target) return;
+    return target;
+}
 
-    const Qt::DockWidgetArea area = dockWidgetArea(target);
-    const QPoint local = cursor - targetRect.topLeft();
-    const double horizontal = targetRect.width() > 0
-        ? static_cast<double>(local.x()) / targetRect.width() : 0.5;
-    const double vertical = targetRect.height() > 0
-        ? static_cast<double>(local.y()) / targetRect.height() : 0.5;
+QRect MainWindow::dockDropGeometry(const QPoint &position) const
+{
+    QDockWidget *target = dockAt(position, m_draggedDock);
+    if (target) {
+        const QRect targetRect(target->mapTo(const_cast<MainWindow *>(this), QPoint()),
+                               target->size());
+        const QPoint local = position - targetRect.topLeft();
+        const double x = targetRect.width() ? double(local.x()) / targetRect.width() : 0.5;
+        const double y = targetRect.height() ? double(local.y()) / targetRect.height() : 0.5;
+        if (y < 0.3) return QRect(targetRect.left(), targetRect.top(), targetRect.width(),
+                                 targetRect.height() / 2);
+        if (y > 0.7) return QRect(targetRect.left(), targetRect.center().y(), targetRect.width(),
+                                 targetRect.height() - targetRect.height() / 2);
+        if (x < 0.22) return QRect(targetRect.left(), targetRect.top(), targetRect.width() / 2,
+                                  targetRect.height());
+        if (x > 0.78) return QRect(targetRect.center().x(), targetRect.top(),
+                                  targetRect.width() - targetRect.width() / 2,
+                                  targetRect.height());
+        return targetRect.adjusted(4, 4, -4, -4);
+    }
 
-    addDockWidget(area, dock);
-    if (vertical < 0.4) {
-        splitDockWidget(dock, target, Qt::Vertical);
-    } else if (vertical > 0.6) {
-        splitDockWidget(target, dock, Qt::Vertical);
-    } else if (horizontal < 0.25) {
-        splitDockWidget(dock, target, Qt::Horizontal);
-    } else if (horizontal > 0.75) {
-        splitDockWidget(target, dock, Qt::Horizontal);
+    const int edge = qMax(90, width() / 6);
+    if (position.x() <= edge) return QRect(0, menuBar()->height(), edge, height());
+    if (position.x() >= width() - edge)
+        return QRect(width() - edge, menuBar()->height(), edge, height());
+    const int bottomEdge = qMax(90, height() / 6);
+    if (position.y() >= height() - bottomEdge)
+        return QRect(0, height() - bottomEdge, width(), bottomEdge);
+    return {};
+}
+
+bool MainWindow::placeDockWidget(QDockWidget *dock, const QPoint &position)
+{
+    if (!dock) return false;
+    QDockWidget *target = dockAt(position, dock);
+    if (target) {
+        const Qt::DockWidgetArea area = dockWidgetArea(target);
+        const QRect targetRect(target->mapTo(this, QPoint()), target->size());
+        const QPoint local = position - targetRect.topLeft();
+        const double x = targetRect.width() ? double(local.x()) / targetRect.width() : 0.5;
+        const double y = targetRect.height() ? double(local.y()) / targetRect.height() : 0.5;
+        addDockWidget(area, dock);
+        if (y < 0.3) splitDockWidget(dock, target, Qt::Vertical);
+        else if (y > 0.7) splitDockWidget(target, dock, Qt::Vertical);
+        else if (x < 0.22) splitDockWidget(dock, target, Qt::Horizontal);
+        else if (x > 0.78) splitDockWidget(target, dock, Qt::Horizontal);
+        else tabifyDockWidget(target, dock);
+    } else if (position.x() <= qMax(90, width() / 6)) {
+        addDockWidget(Qt::LeftDockWidgetArea, dock);
+    } else if (position.x() >= width() - qMax(90, width() / 6)) {
+        addDockWidget(Qt::RightDockWidgetArea, dock);
+    } else if (position.y() >= height() - qMax(90, height() / 6)) {
+        addDockWidget(Qt::BottomDockWidgetArea, dock);
     } else {
-        tabifyDockWidget(target, dock);
+        return false;
     }
     dock->show();
     dock->raise();
+    return true;
 }
 
 void MainWindow::setExtensionFileDecorations(
@@ -966,6 +1182,9 @@ void MainWindow::applyTheme()
             QStatusBar::item { border: 0; }
             QDockWidget { color: #24292f; }
             QDockWidget::title { background: #f6f8fa; color: #57606a; padding: 8px 10px; border-bottom: 1px solid #d0d7de; }
+            QWidget#nativeDockTitleBar { background: #f6f8fa; border-bottom: 1px solid #d0d7de; }
+            QLabel#nativeDockTitle { color: #57606a; background: transparent; font-size: 11px; font-weight: 600; }
+            QWidget#nativeDockTitleBar QToolButton { min-width: 20px; min-height: 20px; padding: 0; }
             QDockWidget#projectExplorerDock QWidget { background: #f6f8fa; }
             QToolButton { color: #24292f; background: transparent; border: 0; border-radius: 4px; }
             QToolButton:hover { background: #d0d7de; }
@@ -1012,6 +1231,9 @@ void MainWindow::applyTheme()
         QStatusBar::item { border: 0; }
         QDockWidget { color: #c9d1d9; font-weight: 600; }
         QDockWidget::title { background: #21262d; color: #8b949e; padding: 8px 10px; font-size: 11px; border-bottom: 1px solid #30363d; }
+        QWidget#nativeDockTitleBar { background: #21262d; border-bottom: 1px solid #30363d; }
+        QLabel#nativeDockTitle { color: #c9d1d9; background: transparent; font-size: 11px; font-weight: 600; }
+        QWidget#nativeDockTitleBar QToolButton { min-width: 20px; min-height: 20px; padding: 0; }
         QDockWidget#projectExplorerDock QWidget { background: #161b22; }
         QDockWidget#terminalDock QWidget { background: #010409; }
         QLabel#workspaceLabel { color: #58a6ff; font-size: 11px; font-weight: 700; }
@@ -1559,6 +1781,7 @@ void MainWindow::showProjectSearch()
         m_searchDock = new QDockWidget(tr("SEARCH"), this);
         m_searchDock->setObjectName(QStringLiteral("searchDock"));
         m_searchDock->setWidget(m_projectSearch);
+        configureDockWidget(m_searchDock);
         addDockWidget(Qt::BottomDockWidgetArea, m_searchDock);
         connect(m_projectSearch, &ProjectSearchWidget::resultActivated, this,
                 [this](const QString &path, int line, int column) {
