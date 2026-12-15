@@ -21,7 +21,6 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
-#include <QSpinBox>
 #include <QVBoxLayout>
 #include <QResizeEvent>
 #include <QScrollBar>
@@ -105,12 +104,17 @@ protected:
     void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override
     {
         // A drag that started on a node pans the view; only a real click reveals the symbol.
+        if (m_skipRelease) { m_skipRelease = false; return; }     // the release ending a double-click
         if (event->button() == Qt::LeftButton && !(wasDragged && wasDragged()) && onClick) onClick(m_id);
         else if (event->button() == Qt::RightButton && onContext) onContext(m_id);
     }
     void mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) override
     {
-        if (event->button() == Qt::LeftButton && onOpen) onOpen(m_id);
+        if (event->button() == Qt::LeftButton && onOpen) {
+            m_skipRelease = true;
+            event->accept();
+            onOpen(m_id);
+        }
     }
     void setHover(bool hover);
 
@@ -119,6 +123,7 @@ private:
     QColor m_color;
     bool m_focus;
     bool m_hover = false;
+    bool m_skipRelease = false;
     QString m_title;
     QString m_subtitle;
     QList<EdgeItem *> m_edges;
@@ -272,7 +277,7 @@ DependencyGraphWidget::DependencyGraphWidget(QWidget *parent)
     , m_title(new QLabel(this))
     , m_status(new QLabel(this))
     , m_direction(new QComboBox(this))
-    , m_depth(new QSpinBox(this))
+    , m_depth(new QComboBox(this))
     , m_back(new QPushButton(QStringLiteral("‹ Back"), this))
     , m_scene(new QGraphicsScene(this))
     , m_view(new GraphView(m_scene, this))
@@ -281,6 +286,13 @@ DependencyGraphWidget::DependencyGraphWidget(QWidget *parent)
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(6, 6, 6, 6);
     auto *bar = new QHBoxLayout;
+    m_revealTimer.setSingleShot(true);
+    connect(&m_revealTimer, &QTimer::timeout, this, [this] {
+        if (m_pendingReveal < 0 || m_pendingReveal >= m_index.symbols.size()) return;
+        const auto &target = m_index.symbols.at(m_pendingReveal);
+        m_pendingReveal = -1;
+        if (m_host.reveal) m_host.reveal(target.file, target.line);
+    });
     m_title->setObjectName(QStringLiteral("dependencyGraphTitle"));
     m_title->setTextFormat(Qt::PlainText);
     m_direction->setObjectName(QStringLiteral("dependencyGraphDirection"));
@@ -288,9 +300,10 @@ DependencyGraphWidget::DependencyGraphWidget(QWidget *parent)
     m_direction->addItem(tr("Uses (dependencies)"), int(DependencyAnalyzer::Direction::Uses));
     m_direction->addItem(tr("Used by (dependants)"), int(DependencyAnalyzer::Direction::UsedBy));
     m_depth->setObjectName(QStringLiteral("dependencyGraphDepth"));
-    m_depth->setRange(1, 6);
-    m_depth->setValue(2);
-    m_depth->setPrefix(tr("Depth "));
+    // A drop-down rather than a spin box: the spin box's arrow buttons were hidden under its text
+    // field by the application stylesheet.
+    for (int depth = 1; depth <= 6; ++depth) m_depth->addItem(tr("Depth %1").arg(depth), depth);
+    m_depth->setCurrentIndex(1);
     m_back->setObjectName(QStringLiteral("dependencyGraphBack"));
     m_back->setEnabled(false);
     auto *refresh = new QPushButton(tr("Refresh"), this);
@@ -337,7 +350,7 @@ DependencyGraphWidget::DependencyGraphWidget(QWidget *parent)
     connect(zoomIn, &QPushButton::clicked, this, [graphView] { graphView->zoomBy(1.25); });
     connect(fitButton, &QPushButton::clicked, this, [this] { m_autoFit = true; fitGraph(); });
     connect(m_direction, &QComboBox::currentIndexChanged, this, [this] { redraw(); });
-    connect(m_depth, &QSpinBox::valueChanged, this, [this] { redraw(); });
+    connect(m_depth, &QComboBox::currentIndexChanged, this, [this] { redraw(); });
     connect(m_back, &QPushButton::clicked, this, [this] { goBack(); });
     connect(refresh, &QPushButton::clicked, this, [this] {
         const QString file = m_focus >= 0 ? m_index.symbols.at(m_focus).file : QString{};
@@ -446,7 +459,7 @@ void DependencyGraphWidget::redraw()
 {
     if (m_focus < 0 || m_focus >= m_index.symbols.size()) return;
     const auto direction = static_cast<DependencyAnalyzer::Direction>(m_direction->currentData().toInt());
-    const auto graph = DependencyAnalyzer::subgraph(m_index, m_focus, m_depth->value(), direction);
+    const auto graph = DependencyAnalyzer::subgraph(m_index, m_focus, m_depth->currentData().toInt(), direction);
     m_scene->clear();
     const auto &focusSymbol = m_index.symbols.at(m_focus);
     m_title->setText(tr("%1 %2  —  %3:%4").arg(focusSymbol.kind, focusSymbol.name, shortFile(focusSymbol.file)).arg(focusSymbol.line));
@@ -487,11 +500,18 @@ void DependencyGraphWidget::redraw()
             item->setTexts(symbol.name, QStringLiteral("%1 · %2:%3").arg(symbol.kind, shortFile(symbol.file)).arg(symbol.line));
             item->setToolTip(QStringLiteral("%1 %2\n%3:%4–%5\nClick: show in editor · Double-click: center graph here")
                                  .arg(symbol.kind, symbol.name, QDir::toNativeSeparators(symbol.file)).arg(symbol.line).arg(symbol.endLine));
+            // A single click shows the symbol in the editor, but only once it is clear that no second
+            // click follows: revealing at once would leave this tab and swallow the double-click.
             item->onClick = [this](int target) {
-                const auto &s = m_index.symbols.at(target);
-                if (m_host.reveal) m_host.reveal(s.file, s.line);
+                m_pendingReveal = target;
+                m_revealTimer.start(QApplication::doubleClickInterval() + 40);
             };
-            item->onOpen = [this](int target) { focusOnSymbol(target); };
+            // Double-click re-centres the graph. Deferred, because it rebuilds the scene and the
+            // clicked node is still handling this very event.
+            item->onOpen = [this](int target) {
+                m_revealTimer.stop();
+                QTimer::singleShot(0, this, [this, target] { focusOnSymbol(target); });
+            };
             item->onContext = [this](int target) { highlightPathTo(m_pathFocus == target ? -1 : target); };
             item->wasDragged = [this] { return static_cast<GraphView *>(m_view)->dragged(); };
             m_scene->addItem(item);

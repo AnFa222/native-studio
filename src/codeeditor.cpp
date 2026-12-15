@@ -194,6 +194,8 @@ CodeEditor::CodeEditor(QWidget *parent)
     m_miniMap->setVisible(m_minimapEnabled);
     connect(document(), &QTextDocument::contentsChanged, m_miniMap, &MiniMap::invalidateSoon);
     connect(verticalScrollBar(), &QScrollBar::valueChanged, m_miniMap, qOverload<>(&QWidget::update));
+    connect(this, &QPlainTextEdit::selectionChanged, m_miniMap, qOverload<>(&QWidget::update));
+    connect(this, &QPlainTextEdit::cursorPositionChanged, m_miniMap, qOverload<>(&QWidget::update));
     updateLineNumberAreaWidth();
     highlightCurrentLine();
 }
@@ -1753,6 +1755,28 @@ void MiniMap::paintEvent(QPaintEvent *)
     painter.drawLine(0, 0, 0, height());
     painter.drawImage(0, 0, m_cache);
     const double ppl = pixelsPerLine();
+    // Selected lines (all cursors) are marked on top of the cached text; this is not part of the
+    // cache because selections change without the document changing.
+    {
+        QColor mark = m_editor->palette().color(QPalette::Highlight);
+        mark.setAlpha(150);
+        QColor edge = mark;
+        edge.setAlpha(255);
+        const QTextDocument *doc = m_editor->document();
+        QList<QTextCursor> cursors = m_editor->m_extraCursors;
+        cursors.push_front(m_editor->textCursor());
+        for (const QTextCursor &cursor : std::as_const(cursors)) {
+            if (!cursor.hasSelection()) continue;
+            const int first = doc->findBlock(cursor.selectionStart()).blockNumber();
+            QTextBlock lastBlock = doc->findBlock(cursor.selectionEnd());
+            int last = lastBlock.blockNumber();
+            // A selection that ends at the very start of a line does not include that line.
+            if (last > first && cursor.selectionEnd() == lastBlock.position()) --last;
+            const QRectF band(1, first * ppl, width() - 1, qMax(3.0, (last - first + 1) * ppl));
+            painter.fillRect(band, mark);
+            painter.fillRect(QRectF(1, band.top(), 2, band.height()), edge);
+        }
+    }
     const int first = m_editor->firstVisibleBlock().blockNumber();
     const int visible = qMax(1, m_editor->viewport()->height() / qMax(1, m_editor->fontMetrics().lineSpacing()));
     QColor slider = m_editor->palette().color(QPalette::Text);

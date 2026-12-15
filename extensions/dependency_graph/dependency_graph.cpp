@@ -112,7 +112,7 @@ void deactivate(void *)
 const NsExtensionDescriptor descriptor{
     sizeof(NsExtensionDescriptor), NS_EXTENSION_ABI_VERSION,
     view("dev.nativestudio.dependency_graph"), view("Dependency Graph"),
-    view("1.0.2"), nullptr, &activate, &deactivate
+    view("1.0.3"), nullptr, &activate, &deactivate
 };
 }
 

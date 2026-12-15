@@ -2828,6 +2828,24 @@ void EditorTests::minimapFollowsSettingAndDraws()
     QVERIFY(image.pixel(static_cast<int>(6 * scale), static_cast<int>(1 * scale))
             != image.pixel(static_cast<int>((mini->width() - 6) * scale), static_cast<int>(1 * scale)));   // text bar vs background
 
+    // Selected lines show up in the minimap, and disappear with the selection.
+    editor.setPlainText(QStringLiteral("alpha\nbeta\ngamma\ndelta\n"));
+    QTest::qWait(300);
+    const QImage plain = mini->grab().toImage();
+    QTextCursor selection(editor.document());
+    selection.setPosition(editor.document()->findBlockByNumber(1).position());
+    selection.setPosition(editor.document()->findBlockByNumber(2).position() + 3, QTextCursor::KeepAnchor);
+    editor.setTextCursor(selection);
+    const QImage selected = mini->grab().toImage();
+    QVERIFY(selected != plain);
+    int changed = 0;
+    for (int y = 0; y < selected.height(); ++y)
+        if (selected.pixel(selected.width() - 6, y) != plain.pixel(plain.width() - 6, y)) ++changed;
+    QVERIFY2(changed >= 2, "the selected lines are marked across the minimap width");
+    selection.clearSelection();
+    editor.setTextCursor(selection);
+    QCOMPARE(mini->grab().toImage(), plain);
+
     QSettings settings;
     settings.setValue(QStringLiteral("editor/minimap"), false);
     editor.reloadSettings();
@@ -3296,6 +3314,7 @@ void EditorTests::dependencyGraphExtensionShowsGraph()
     QVERIFY(firstNode != nullptr);
     const QPoint onNode = view->mapFromScene(firstNode->sceneBoundingRect().center());
     QVERIFY(panBy(onNode, onNode + QPoint(-60, 40)));
+    QTest::qWait(QApplication::doubleClickInterval() + 200);
     QVERIFY2(revealed.isEmpty(), "dragging a node must not reveal it");
     // Zoom keeps the point under the cursor where it was.
     const QPoint anchorPoint(view->viewport()->width() / 3, view->viewport()->height() / 3);
@@ -3335,6 +3354,16 @@ void EditorTests::dependencyGraphExtensionShowsGraph()
     QTest::mouseClick(view->viewport(), Qt::RightButton, Qt::NoModifier, QPoint(20, view->viewport()->height() - 20));
     QCOMPARE(totalNode->opacity(), 1.0);                                        // empty space clears
 
+    // Depth is a drop-down (a spin box's buttons were unreachable); a deeper graph shows more nodes.
+    auto *depthBox = created->findChild<QComboBox *>(QStringLiteral("dependencyGraphDepth"));
+    QVERIFY(depthBox != nullptr);
+    QCOMPARE(depthBox->count(), 6);
+    depthBox->setCurrentIndex(0);                                              // depth 1: cube, square, total
+    QVERIFY2(status->text().contains(QStringLiteral("showing 3 nodes")), qPrintable(status->text()));
+    depthBox->setCurrentIndex(3);
+    QVERIFY2(status->text().contains(QStringLiteral("showing 3 nodes")), qPrintable(status->text()));
+    depthBox->setCurrentIndex(1);
+
     // Direction and depth controls redraw: cube uses square (1 link) and is used by total (1 link).
     auto *direction = created->findChild<QComboBox *>(QStringLiteral("dependencyGraphDirection"));
     direction->setCurrentIndex(1);
@@ -3349,9 +3378,13 @@ void EditorTests::dependencyGraphExtensionShowsGraph()
     QVERIFY(square != nullptr);
     const QPoint center = view->mapFromScene(square->sceneBoundingRect().center());
     QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, center);
-    QCOMPARE(revealed, QStringLiteral("shapes.cpp:1"));
+    QVERIFY(revealed.isEmpty());                                                // waits out a possible double-click
+    QTRY_COMPARE_WITH_TIMEOUT(revealed, QStringLiteral("shapes.cpp:1"), 2000);
+    revealed.clear();
     QTest::mouseDClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, center);
-    QVERIFY2(title->text().contains(QStringLiteral("square")), qPrintable(title->text()));
+    QTRY_VERIFY2(title->text().contains(QStringLiteral("square")), qPrintable(title->text()));
+    QTest::qWait(QApplication::doubleClickInterval() + 200);
+    QVERIFY2(revealed.isEmpty(), "a double-click must not also jump to the file");
     auto *back = created->findChild<QPushButton *>(QStringLiteral("dependencyGraphBack"));
     QVERIFY(back->isEnabled());
     back->click();

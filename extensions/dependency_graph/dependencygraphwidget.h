@@ -2,6 +2,7 @@
 
 #include "dependencyanalyzer.h"
 
+#include <QTimer>
 #include <QWidget>
 
 #include <functional>
@@ -12,7 +13,6 @@ class QGraphicsScene;
 class QGraphicsView;
 class QLabel;
 class QPushButton;
-class QSpinBox;
 
 // Dock view showing what a function / method / class uses and what uses it.
 class DependencyGraphWidget final : public QWidget
@@ -63,11 +63,13 @@ private:
     QList<EdgeRecord> m_edgeItems;
     QHash<int, int> m_layerOf;
     int m_pathFocus = -1;
+    int m_pendingReveal = -1;
+    QTimer m_revealTimer;
     QList<int> m_history;
     QLabel *m_title = nullptr;
     QLabel *m_status = nullptr;
     QComboBox *m_direction = nullptr;
-    QSpinBox *m_depth = nullptr;
+    QComboBox *m_depth = nullptr;
     QPushButton *m_back = nullptr;
     QGraphicsScene *m_scene = nullptr;
     QGraphicsView *m_view = nullptr;
