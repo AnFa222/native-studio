@@ -199,11 +199,13 @@ void ExtensionStoreDialog::updateSelection()
     m_install->setToolTip(tooOld ? tr("Needs Native Studio %1 or newer; this is %2. Update Native Studio first.")
                                        .arg(entry.minHostVersion, ExtensionManager::hostVersion())
                           : staged ? tr("Already installed or updated: restart Native Studio to finish.") : QString{});
-    m_details->setText(tr("%1%2\nPermissions: %3")
+    m_details->setText(tr("%1%2\nPermissions:%3")
         .arg(entry.description,
              entry.author.isEmpty() ? QString{} : tr(" — %1").arg(entry.author),
-             entry.permissions.isEmpty() ? tr("None")
-                                          : entry.permissions.join(QStringLiteral(", "))));
+             entry.permissions.isEmpty()
+                 ? tr(" None")
+                 : QStringLiteral("\n  • ") + ExtensionManager::describePermissions(entry.permissions)
+                                                   .join(QStringLiteral("\n  • "))));
 }
 
 void ExtensionStoreDialog::setStatus(const QString &message, bool error)
@@ -303,7 +305,7 @@ void ExtensionStoreDialog::installOrUpdateSelected()
     const QString permissionText = entry.permissions.isEmpty()
         ? tr("This extension declares no host permissions.")
         : tr("This extension requests:\n\n• %1")
-              .arg(entry.permissions.join(QStringLiteral("\n• ")));
+              .arg(ExtensionManager::describePermissions(entry.permissions).join(QStringLiteral("\n• ")));
     if (QMessageBox::question(this, tr("Install Native Extension"),
             tr("Install %1 %2 from GitHub?\n\n%3\n\nNative extensions run in-process. "
                "Install only extensions you trust.")

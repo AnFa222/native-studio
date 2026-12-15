@@ -172,6 +172,12 @@ void TerminalWidget::moveCursorToInput()
     }
 }
 
+void TerminalWidget::sendLine(const QString &line)
+{
+    replaceCurrentInput(line);
+    submitCurrentInput();
+}
+
 void TerminalWidget::submitCurrentInput()
 {
     const QString input = currentInput();

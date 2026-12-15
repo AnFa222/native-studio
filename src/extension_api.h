@@ -45,11 +45,21 @@ typedef void (*NsCommandCallback)(void *user_data, const NsCommandContext *conte
 /* Fired when a breakpoint is added or removed in an editor; active_file_path is that file. */
 #define NS_EVENT_BREAKPOINTS_CHANGED 2u
 
+/* Needs "editor.events". active_file_path is the file concerned; document_text its text (opened, saved,
+ * changed). Changed fires about 400 ms after the last edit of the active document. */
+#define NS_EVENT_DOCUMENT_OPENED 3u
+#define NS_EVENT_DOCUMENT_SAVED 4u
+#define NS_EVENT_DOCUMENT_CLOSED 5u
+#define NS_EVENT_ACTIVE_DOCUMENT_CHANGED 6u
+#define NS_EVENT_PROJECT_CHANGED 7u         /* project_root; empty when the project was closed */
+#define NS_EVENT_DOCUMENT_CHANGED 8u
+
 typedef struct NsEventContext {
     uint32_t struct_size;
     uint32_t event_type;
     NsStringView active_file_path;
     NsStringView document_text;
+    NsStringView project_root;               /* added later: check struct_size before reading */
 } NsEventContext;
 
 typedef void (*NsEventCallback)(void *user_data, const NsEventContext *context);
@@ -132,6 +142,47 @@ typedef struct NsFileDecoration {
     uint32_t kind;
 } NsFileDecoration;
 
+/* Marks on an editor, set per file with set_editor_decorations ("editor.decorate"). Lines and columns are
+ * 1-based. color is 0xAARRGGBB. */
+typedef enum NsEditorDecorationKind {
+    NS_DECORATION_GUTTER_BAR = 1,      /* coloured bar at the left of the line number */
+    NS_DECORATION_LINE_BACKGROUND = 2, /* tint over the whole line (use a low alpha) */
+    NS_DECORATION_INLINE_TEXT = 3,     /* dim text after the end of the line; `text` */
+    NS_DECORATION_UNDERLINE = 4        /* wavy line from (line, column) to (end_line, end_column); `tooltip` on hover */
+} NsEditorDecorationKind;
+
+typedef struct NsEditorDecoration {
+    uint32_t struct_size;
+    uint32_t kind;
+    uint32_t line;
+    uint32_t column;
+    uint32_t end_line;                 /* 0 = same line */
+    uint32_t end_column;               /* exclusive; 0 = end of line */
+    uint32_t color;
+    NsStringView text;
+    NsStringView tooltip;
+} NsEditorDecoration;
+
+/* Language-style features an extension can provide ("editor.providers"). The callback writes its answer
+ * into buffer (when large enough) and returns the byte size needed; 0 = no answer.
+ *   COMPLETION: items separated by '\n'.      HOVER: plain text.
+ *   DEFINITION: "path<TAB>line<TAB>column" (1-based).                                                */
+#define NS_PROVIDER_COMPLETION 1u
+#define NS_PROVIDER_HOVER 2u
+#define NS_PROVIDER_DEFINITION 3u
+
+typedef struct NsProviderRequest {
+    uint32_t struct_size;
+    NsStringView path;
+    NsStringView document_text;
+    uint32_t line;                     /* 1-based cursor / hover position */
+    uint32_t column;
+    NsStringView word;                 /* identifier under that position (or being typed) */
+} NsProviderRequest;
+
+typedef size_t (*NsProviderCallback)(void *user_data, const NsProviderRequest *request,
+                                     char *buffer, size_t capacity);
+
 typedef struct NsCommandSpec {
     uint32_t struct_size;
     NsStringView id;
@@ -197,6 +248,32 @@ typedef struct NsHostApi {
      * Files outside the project are refused. Returns the byte size needed, 0 on failure. */
     size_t (*read_project_file)(void *host_context, NsStringView path, char *buffer,
                                 size_t capacity);
+
+    /* ---- added in Native Studio 0.26: check struct_size before using these ---- */
+
+    /* "editor.decorate": replaces everything this extension marked in `path` (count 0 clears). */
+    int32_t (*set_editor_decorations)(void *host_context, NsExtensionHandle extension, NsStringView path,
+                                      const NsEditorDecoration *decorations, size_t count);
+    /* "ui.menus": adds an item to a top-level menu by title (created when missing) that runs one of this
+     * extension's own commands. */
+    int32_t (*add_menu_action)(void *host_context, NsExtensionHandle extension, NsStringView menu,
+                               NsStringView title, NsStringView command_id);
+    /* "ui.menus": adds a button to the extension tool bar that runs one of this extension's commands. */
+    int32_t (*add_toolbar_action)(void *host_context, NsExtensionHandle extension, NsStringView title,
+                                  NsStringView tooltip, NsStringView command_id);
+    /* "ui.statusbar": a clickable item in the status bar; empty text removes it. command_id may be empty. */
+    int32_t (*set_status_item)(void *host_context, NsExtensionHandle extension, NsStringView id,
+                               NsStringView text, NsStringView tooltip, NsStringView command_id);
+    /* "filesystem.write": writes a file inside the open project (folders are created). An open, unmodified
+     * editor shows the new text. Paths outside the project are refused. */
+    int32_t (*write_project_file)(void *host_context, NsStringView path, NsStringView text);
+    /* "editor.providers" (also lets the extension see document text): one provider per kind. */
+    int32_t (*register_provider)(void *host_context, NsExtensionHandle extension, uint32_t kind,
+                                 NsProviderCallback callback, void *user_data);
+    /* "terminal.write": types a line into the terminal and runs it. */
+    int32_t (*terminal_send)(void *host_context, NsStringView line);
+    /* "terminal.read": the terminal's recent output (last ~64 KB). Returns the byte size needed. */
+    size_t (*terminal_read)(void *host_context, char *buffer, size_t capacity);
 } NsHostApi;
 
 typedef int32_t (*NsActivateCallback)(void *extension_context, const NsHostApi *host,

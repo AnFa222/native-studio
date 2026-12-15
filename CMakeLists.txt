@@ -18,6 +18,7 @@ add_library(nativeide_core STATIC
     src/codeeditor.cpp
     src/codeeditor.h
     src/extension_api.h
+    src/extensiondecoration.h
     src/extensionmanager.cpp
     src/extensionmanager.h
     src/extensionmanagerdialog.cpp

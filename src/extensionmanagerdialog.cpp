@@ -167,11 +167,13 @@ void ExtensionManagerDialog::updateSelection()
     const QString policy = found->bundled
         ? tr("\nBundled extension: it can be disabled, but not removed.") : QString{};
     const QString permissions = found->permissions.isEmpty()
-        ? tr("None") : found->permissions.join(QStringLiteral(", "));
-    m_details->setText(tr("%1%2%3\nPermissions: %4\nManifest: %5")
+        ? tr("None") : ExtensionManager::describePermissions(found->permissions).join(QStringLiteral("\n  • "));
+    m_details->setText(tr("%1%2%3\nPermissions:%4\nManifest: %5")
         .arg(found->description,
              found->author.isEmpty() ? QString{} : tr(" — %1").arg(found->author),
-             policy, permissions, QDir::toNativeSeparators(found->manifestPath)));
+             policy, found->permissions.isEmpty() ? QStringLiteral(" ") + permissions
+                                                   : QStringLiteral("\n  • ") + permissions,
+             QDir::toNativeSeparators(found->manifestPath)));
 }
 
 void ExtensionManagerDialog::importManifest()
@@ -188,7 +190,7 @@ void ExtensionManagerDialog::importManifest()
         const QString permissionText = permissions.isEmpty()
             ? tr("This extension declares no host permissions.")
             : tr("This extension requests:\n\n• %1").arg(
-                  permissions.join(QStringLiteral("\n• ")));
+                  ExtensionManager::describePermissions(permissions).join(QStringLiteral("\n• ")));
         if (QMessageBox::question(this, tr("Install Native Extension"),
                 tr("%1\n\nNative extensions run in-process. Install only extensions you trust.")
                     .arg(permissionText), QMessageBox::Yes | QMessageBox::Cancel,

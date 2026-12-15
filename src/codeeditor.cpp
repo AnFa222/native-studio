@@ -21,6 +21,8 @@
 #include <QTextBlockUserData>
 #include <QPlainTextDocumentLayout>
 #include <QPainter>
+#include <QPen>
+#include <QPainterPath>
 #include <QResizeEvent>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -414,7 +416,7 @@ void CodeEditor::paintEvent(QPaintEvent *event)
         QTextCursor end = textCursor();
         end.movePosition(QTextCursor::EndOfBlock);
         const QRect caret = cursorRect(end);
-        const int left = caret.right() + 28;
+        const int left = caret.right() + 28 + extensionInlineWidth(textCursor().blockNumber());
         const int room = viewport()->width() - left - (m_minimapEnabled && m_miniMap ? m_miniMap->width() : 0) - 8;
         if (room > 60 && caret.intersects(event->rect().adjusted(-4000, 0, 4000, 0))) {
             QFont small = font();
@@ -426,6 +428,53 @@ void CodeEditor::paintEvent(QPaintEvent *event)
             painter.drawText(QRect(left, caret.top(), room, caret.height()), Qt::AlignVCenter | Qt::AlignLeft,
                              QFontMetrics(small).elidedText(blame, Qt::ElideRight, room));
             painter.setFont(font());
+        }
+    }
+    if (!m_extensionDecorations.isEmpty()) {
+        for (QTextBlock block = firstVisibleBlock(); block.isValid(); block = block.next()) {
+            if (!block.isVisible()) continue;
+            const QRectF geometry = blockBoundingGeometry(block).translated(contentOffset());
+            if (geometry.top() > event->rect().bottom()) break;
+            const auto marks = m_extensionByLine.constFind(block.blockNumber());
+            if (marks == m_extensionByLine.constEnd()) continue;
+            QTextCursor endOfLine(block);
+            endOfLine.movePosition(QTextCursor::EndOfBlock);
+            int inlineLeft = cursorRect(endOfLine).right() + 24;
+            for (const int index : *marks) {
+                const auto &mark = m_extensionDecorations.at(index);
+                if (mark.kind == ExtensionDecoration::LineBackground) {
+                    QColor tint = mark.color;
+                    if (tint.alpha() > 90) tint.setAlpha(70);
+                    painter.fillRect(QRectF(0, geometry.top(), viewport()->width(), geometry.height()), tint);
+                } else if (mark.kind == ExtensionDecoration::InlineText && !mark.text.isEmpty()) {
+                    QFont small = font();
+                    small.setItalic(true);
+                    painter.setFont(small);
+                    painter.setPen(mark.color);
+                    const int textWidth = QFontMetrics(small).horizontalAdvance(mark.text);
+                    painter.drawText(QRectF(inlineLeft, geometry.top(), textWidth + 4, geometry.height()),
+                                     Qt::AlignVCenter | Qt::AlignLeft, mark.text);
+                    painter.setFont(font());
+                    inlineLeft += textWidth + 12;
+                } else if (mark.kind == ExtensionDecoration::Underline) {
+                    QTextCursor from(block);
+                    from.setPosition(block.position() + qMin(mark.column - 1, qMax(0, block.length() - 1)));
+                    QTextCursor to(block);
+                    const bool sameLine = mark.endLine == 0 || mark.endLine == mark.line;
+                    to.setPosition(block.position() + (sameLine && mark.endColumn > 0
+                        ? qMin(mark.endColumn - 1, qMax(0, block.length() - 1)) : qMax(0, block.length() - 1)));
+                    const int x1 = cursorRect(from).left();
+                    const int x2 = qMax(x1 + 4, cursorRect(to).left());
+                    const qreal y = geometry.bottom() - 2;
+                    QPainterPath wave;
+                    wave.moveTo(x1, y);
+                    bool up = true;
+                    for (int x = x1 + 2; x <= x2; x += 2, up = !up) wave.lineTo(x, y + (up ? -2 : 0));
+                    painter.setPen(QPen(mark.color, 1));
+                    painter.setBrush(Qt::NoBrush);
+                    painter.drawPath(wave);
+                }
+            }
         }
     }
     for (QTextBlock block = firstVisibleBlock(); block.isValid(); block = block.next()) {
@@ -489,6 +538,11 @@ void CodeEditor::paintLineNumberArea(QPaintEvent *event)
                 painter.setRenderHint(QPainter::Antialiasing, true);
                 painter.drawPolygon(arrow, 3);
                 painter.setRenderHint(QPainter::Antialiasing, false);
+            }
+            for (const int index : m_extensionByLine.value(blockNumber)) {
+                const auto &mark = m_extensionDecorations.at(index);
+                if (mark.kind == ExtensionDecoration::GutterBar)
+                    painter.fillRect(0, top, 3, static_cast<int>(blockBoundingRect(block).height()), mark.color);
             }
             if (m_gitMarkers && blockNumber < m_diff.states.size()) {
                 const int x = m_lineNumberArea->width() - 4;
@@ -877,10 +931,33 @@ bool CodeEditor::event(QEvent *event)
 {
     if (event->type() == QEvent::ToolTip) {
         const auto *help = static_cast<QHelpEvent *>(event);
-        const auto *problem = diagnosticAt(cursorForPosition(help->pos()).position());
+        const QTextCursor hovered = cursorForPosition(help->pos());
+        const auto *problem = diagnosticAt(hovered.position());
         if (problem) {
             QToolTip::showText(help->globalPos(), problem->message, this);
             return true;
+        }
+        const int hoverLine = hovered.blockNumber();
+        const int hoverColumn = hovered.positionInBlock();
+        for (const int index : m_extensionByLine.value(hoverLine)) {
+            const auto &mark = m_extensionDecorations.at(index);
+            if (mark.kind != ExtensionDecoration::Underline || mark.tooltip.isEmpty()) continue;
+            const bool sameLine = mark.endLine == 0 || mark.endLine == mark.line;
+            const int from = mark.column - 1;
+            const int to = mark.endColumn > 0 ? mark.endColumn - 1 : hovered.block().length();
+            if (sameLine ? (hoverColumn >= from && hoverColumn < to) : hoverColumn >= from) {
+                QToolTip::showText(help->globalPos(), mark.tooltip, this);
+                return true;
+            }
+        }
+        if (m_hoverProvider) {
+            QTextCursor wordCursor = hovered;
+            wordCursor.select(QTextCursor::WordUnderCursor);
+            const QString tip = m_hoverProvider(hoverLine + 1, hoverColumn + 1, wordCursor.selectedText());
+            if (!tip.isEmpty()) {
+                QToolTip::showText(help->globalPos(), tip, this);
+                return true;
+            }
         }
         QToolTip::hideText();
     }
@@ -906,6 +983,33 @@ void CodeEditor::setFilePath(const QString &path)
     }
     if (m_gitMarkers || m_inlineBlame) m_git->setFile(m_filePath);
     else m_git->clear();
+}
+
+void CodeEditor::setExtensionDecorations(const QList<ExtensionDecoration> &decorations)
+{
+    m_extensionDecorations = decorations;
+    m_extensionByLine.clear();
+    for (int index = 0; index < m_extensionDecorations.size(); ++index)
+        m_extensionByLine[qMax(0, m_extensionDecorations.at(index).line - 1)].push_back(index);
+    m_lineNumberArea->update();
+    viewport()->update();
+}
+
+void CodeEditor::setHoverProvider(std::function<QString(int, int, const QString &)> provider)
+{
+    m_hoverProvider = std::move(provider);
+}
+
+// Width taken by the text extensions put after a line, so the blame text can sit behind it.
+int CodeEditor::extensionInlineWidth(int blockNumber) const
+{
+    int width = 0;
+    for (const int index : m_extensionByLine.value(blockNumber)) {
+        const auto &mark = m_extensionDecorations.at(index);
+        if (mark.kind == ExtensionDecoration::InlineText && !mark.text.isEmpty())
+            width += fontMetrics().horizontalAdvance(mark.text) + 12;
+    }
+    return width;
 }
 
 void CodeEditor::recomputeGitDiff()

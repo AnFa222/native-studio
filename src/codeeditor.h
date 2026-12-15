@@ -1,5 +1,6 @@
 #pragma once
 
+#include "extensiondecoration.h"
 #include "linediff.h"
 #include "languageplugin.h"
 
@@ -8,6 +9,7 @@
 #include <QPlainTextEdit>
 
 #include <functional>
+#include <QHash>
 
 class MiniMap;
 class QCompleter;
@@ -38,6 +40,11 @@ public:
     [[nodiscard]] const LineDiff::Result &gitDiff() const { return m_diff; }
     [[nodiscard]] QString inlineBlameText() const;       // blame text for the cursor line, empty if none
     [[nodiscard]] bool gitMarkersEnabled() const { return m_gitMarkers; }
+    // Marks put on this editor by extensions (gutter bars, line tints, text after a line, underlines).
+    void setExtensionDecorations(const QList<ExtensionDecoration> &decorations);
+    [[nodiscard]] const QList<ExtensionDecoration> &extensionDecorations() const { return m_extensionDecorations; }
+    // Text for the hover tooltip (line and column are 1-based); empty = no tooltip.
+    void setHoverProvider(std::function<QString(int line, int column, const QString &word)> provider);
     [[nodiscard]] bool loadFromFile(const QString &path, QString *error = nullptr);
     [[nodiscard]] bool saveToFile(const QString &path = {}, QString *error = nullptr);
     void setSyntaxHighlighter(QSyntaxHighlighter *highlighter);
@@ -142,6 +149,10 @@ private:
     friend class MiniMap;
 
     void recomputeGitDiff();
+    [[nodiscard]] int extensionInlineWidth(int blockNumber) const;
+    QList<ExtensionDecoration> m_extensionDecorations;
+    QHash<int, QList<int>> m_extensionByLine;                  // 0-based line -> indices into the list
+    std::function<QString(int, int, const QString &)> m_hoverProvider;
     QString m_filePath;
     GitLineInfo *m_git = nullptr;
     LineDiff::Result m_diff;
