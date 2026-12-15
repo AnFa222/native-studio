@@ -1,6 +1,9 @@
 #include "mainwindow.h"
 #include "projecttasks.h"
 #include "quickfixes.h"
+#include "symbolranges.h"
+#include <QJsonArray>
+#include <QJsonObject>
 #include "updatechecker.h"
 
 #include "codeeditor.h"
@@ -3692,4 +3695,62 @@ void MainWindow::checkForUpdates(bool userInitiated)
     if (m_updateChecker->isRunning()) return;
     m_updateChecker->setProperty("manual", userInitiated);
     m_updateChecker->check();
+}
+
+
+bool MainWindow::activeCursor(int *line, int *column) const
+{
+    const auto *editor = currentEditor();
+    if (!editor || !line || !column) return false;
+    *line = editor->textCursor().blockNumber() + 1;
+    *column = editor->textCursor().positionInBlock() + 1;
+    return true;
+}
+
+QString MainWindow::projectFileText(const QString &path) const
+{
+    if (path.isEmpty()) return {};
+    const QString wanted = normalizedPath(path);
+    for (QTabWidget *tabs : editorGroups())
+        for (int index = 0; index < tabs->count(); ++index)
+            if (auto *editor = editorAt(tabs, index); editor && !editor->filePath().isEmpty()
+                && normalizedPath(editor->filePath()) == wanted)
+                return editor->toPlainText();
+    if (m_projectDirectory.isEmpty()) return {};
+    const QString root = QDir::cleanPath(QFileInfo(m_projectDirectory).canonicalFilePath());
+    const QString canonical = QFileInfo(path).canonicalFilePath();
+    if (canonical.isEmpty() || !(canonical == root || canonical.startsWith(root + QLatin1Char('/')))) return {};
+    QFile file(canonical);
+    if (!file.open(QIODevice::ReadOnly) || file.size() > 2 * 1024 * 1024) return {};
+    return QString::fromUtf8(file.readAll());
+}
+
+QStringList MainWindow::projectFilesForExtension() const
+{
+    return projectSourceFiles(6000);
+}
+
+QJsonArray MainWindow::symbolsForExtension(const QString &path) const
+{
+    QString filePath = path;
+    QString text;
+    if (filePath.isEmpty()) {
+        const auto *editor = currentEditor();
+        if (!editor) return {};
+        filePath = editor->filePath();
+        text = editor->toPlainText();
+    } else {
+        text = projectFileText(filePath);
+    }
+    if (filePath.isEmpty() || text.isEmpty()) return {};
+    const QList<CodeSymbol> symbols = m_languageManager->documentSymbols(filePath, text);
+    const QList<int> ends = SymbolRanges::endLines(text, symbols);
+    QJsonArray result;
+    for (int i = 0; i < symbols.size(); ++i) {
+        const CodeSymbol &symbol = symbols.at(i);
+        result.push_back(QJsonObject{{QStringLiteral("name"), symbol.name}, {QStringLiteral("kind"), symbol.kind},
+                                     {QStringLiteral("line"), symbol.line + 1}, {QStringLiteral("column"), symbol.column + 1},
+                                     {QStringLiteral("endLine"), ends.at(i) + 1}, {QStringLiteral("depth"), symbol.depth}});
+    }
+    return result;
 }

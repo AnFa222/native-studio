@@ -179,6 +179,23 @@ typedef struct NsHostApi {
                               uint32_t enabled);
     /* Marks the line a paused debugger is stopped on. line == 0 clears the marker. */
     int32_t (*set_execution_line)(void *host_context, NsStringView path, uint32_t line);
+    /* Requires "editor.read". 1-based cursor of the active editor; returns 0 when there is none. */
+    int32_t (*get_active_cursor)(void *host_context, uint32_t *line, uint32_t *column);
+    /*
+     * Requires "editor.read". Symbols the language plugins report for a file (empty path = the
+     * active editor), as a UTF-8 JSON array of
+     *   {"name", "kind", "line", "column", "endLine", "depth"}   (lines 1-based, endLine inclusive).
+     * Returns the byte size needed; the buffer is only written when it is large enough.
+     */
+    size_t (*get_document_symbols)(void *host_context, NsStringView path, char *buffer,
+                                   size_t capacity);
+    /* Requires "filesystem.read". JSON array of absolute paths of the project's source files
+     * (those a language plugin supports; build and dependency folders are skipped). */
+    size_t (*list_project_files)(void *host_context, char *buffer, size_t capacity);
+    /* Requires "filesystem.read". Text of a project file (the editor's unsaved text if it is open).
+     * Files outside the project are refused. Returns the byte size needed, 0 on failure. */
+    size_t (*read_project_file)(void *host_context, NsStringView path, char *buffer,
+                                size_t capacity);
 } NsHostApi;
 
 typedef int32_t (*NsActivateCallback)(void *extension_context, const NsHostApi *host,

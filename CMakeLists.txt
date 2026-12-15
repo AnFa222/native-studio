@@ -45,6 +45,8 @@ add_library(nativeide_core STATIC
     src/settingsdialog.h
     src/terminalwidget.cpp
     src/projecttasks.cpp
+    src/symbolranges.cpp
+    src/symbolranges.h
     src/settingsbackup.cpp
     src/settingsbackup.h
     src/updatechecker.cpp
@@ -167,6 +169,27 @@ set_target_properties(native_markdown_preview PROPERTIES
 configure_file(extensions/markdown_preview/extension.json
                "${STORE_EXTENSION_BUILD_DIR}/native_markdown_preview.json" COPYONLY)
 
+add_library(native_dependency_graph MODULE
+    extensions/dependency_graph/dependency_graph.cpp
+    extensions/dependency_graph/dependencyanalyzer.cpp
+    extensions/dependency_graph/dependencyanalyzer.h
+    extensions/dependency_graph/dependencygraphwidget.cpp
+    extensions/dependency_graph/dependencygraphwidget.h
+    src/extension_api.h
+)
+target_include_directories(native_dependency_graph PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(native_dependency_graph PRIVATE Qt6::Widgets)
+set_target_properties(native_dependency_graph PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "native_dependency_graph"
+    LIBRARY_OUTPUT_DIRECTORY "${STORE_EXTENSION_BUILD_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY "${STORE_EXTENSION_BUILD_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY_RELEASE "${STORE_EXTENSION_BUILD_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${STORE_EXTENSION_BUILD_DIR}"
+)
+configure_file(extensions/dependency_graph/extension.json
+               "${STORE_EXTENSION_BUILD_DIR}/native_dependency_graph.json" COPYONLY)
+
 add_library(native_cpp_debugger MODULE
     extensions/cpp_debugger/cpp_debugger.cpp
     extensions/cpp_debugger/cppdebuggerwidget.cpp
@@ -192,7 +215,8 @@ configure_file(extensions/cpp_debugger/extension.json
                "${STORE_EXTENSION_BUILD_DIR}/native_cpp_debugger.json" COPYONLY)
 
 foreach(extension_target IN ITEMS native_code_tidy_extension native_git_extension
-                                  native_python_debugger native_markdown_preview native_cpp_debugger)
+                                  native_python_debugger native_markdown_preview native_cpp_debugger
+                     native_dependency_graph)
     if(MSVC)
         target_compile_options(${extension_target} PRIVATE /W4 /permissive-)
     else()
@@ -285,9 +309,12 @@ if(BUILD_TESTING)
     )
     target_link_libraries(nativeide_tests PRIVATE nativeide_core Qt6::Test)
     add_dependencies(nativeide_tests native_code_tidy_extension native_git_extension
-                     native_python_debugger native_markdown_preview native_cpp_debugger)
-    target_sources(nativeide_tests PRIVATE extensions/cpp_debugger/gdbmi.cpp extensions/cpp_debugger/gdbmi.h)
-    target_include_directories(nativeide_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/extensions/cpp_debugger")
+                     native_python_debugger native_markdown_preview native_cpp_debugger
+                     native_dependency_graph)
+    target_sources(nativeide_tests PRIVATE extensions/cpp_debugger/gdbmi.cpp extensions/cpp_debugger/gdbmi.h
+        extensions/dependency_graph/dependencyanalyzer.cpp extensions/dependency_graph/dependencyanalyzer.h)
+    target_include_directories(nativeide_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/extensions/cpp_debugger"
+                               "${CMAKE_CURRENT_SOURCE_DIR}/extensions/dependency_graph")
     add_test(NAME nativeide_tests COMMAND nativeide_tests)
     set_tests_properties(nativeide_tests PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"

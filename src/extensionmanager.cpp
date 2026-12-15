@@ -146,6 +146,10 @@ ExtensionManager::ExtensionManager(MainWindow *window, QMenu *extensionsMenu, QO
     m_hostApi.get_breakpoints = &ExtensionManager::hostGetBreakpoints;
     m_hostApi.set_breakpoint = &ExtensionManager::hostSetBreakpoint;
     m_hostApi.set_execution_line = &ExtensionManager::hostSetExecutionLine;
+    m_hostApi.get_active_cursor = &ExtensionManager::hostGetActiveCursor;
+    m_hostApi.get_document_symbols = &ExtensionManager::hostGetDocumentSymbols;
+    m_hostApi.list_project_files = &ExtensionManager::hostListProjectFiles;
+    m_hostApi.read_project_file = &ExtensionManager::hostReadProjectFile;
 }
 
 ExtensionManager::~ExtensionManager()
@@ -1379,6 +1383,60 @@ int32_t ExtensionManager::hostSetExecutionLine(void *hostContext, NsStringView p
     if (!manager || !manager->m_window
         || !manager->hasPermission(owner, QStringLiteral("editor.debug"))) return 0;
     return manager->m_window->setExecutionLineForFile(fromView(path), int(line)) ? 1 : 0;
+}
+
+namespace {
+size_t copyOut(const QByteArray &bytes, char *buffer, size_t capacity)
+{
+    const size_t required = static_cast<size_t>(bytes.size());
+    if (buffer && capacity >= required && required > 0) std::memcpy(buffer, bytes.constData(), required);
+    return required;
+}
+}
+
+int32_t ExtensionManager::hostGetActiveCursor(void *hostContext, uint32_t *line, uint32_t *column)
+{
+    auto *owner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = owner ? owner->manager : nullptr;
+    if (!manager || !manager->m_window || !line || !column
+        || !manager->hasPermission(owner, QStringLiteral("editor.read"))) return 0;
+    int l = 0;
+    int c = 0;
+    if (!manager->m_window->activeCursor(&l, &c)) return 0;
+    *line = uint32_t(l);
+    *column = uint32_t(c);
+    return 1;
+}
+
+size_t ExtensionManager::hostGetDocumentSymbols(void *hostContext, NsStringView path, char *buffer,
+                                                size_t capacity)
+{
+    auto *owner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = owner ? owner->manager : nullptr;
+    if (!manager || !manager->m_window
+        || !manager->hasPermission(owner, QStringLiteral("editor.read"))) return 0;
+    const QJsonArray symbols = manager->m_window->symbolsForExtension(fromView(path));
+    return copyOut(QJsonDocument(symbols).toJson(QJsonDocument::Compact), buffer, capacity);
+}
+
+size_t ExtensionManager::hostListProjectFiles(void *hostContext, char *buffer, size_t capacity)
+{
+    auto *owner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = owner ? owner->manager : nullptr;
+    if (!manager || !manager->m_window
+        || !manager->hasPermission(owner, QStringLiteral("filesystem.read"))) return 0;
+    const QStringList files = manager->m_window->projectFilesForExtension();
+    return copyOut(QJsonDocument(QJsonArray::fromStringList(files)).toJson(QJsonDocument::Compact), buffer, capacity);
+}
+
+size_t ExtensionManager::hostReadProjectFile(void *hostContext, NsStringView path, char *buffer,
+                                             size_t capacity)
+{
+    auto *owner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = owner ? owner->manager : nullptr;
+    if (!manager || !manager->m_window
+        || !manager->hasPermission(owner, QStringLiteral("filesystem.read"))) return 0;
+    return copyOut(manager->m_window->projectFileText(fromView(path)).toUtf8(), buffer, capacity);
 }
 
 void ExtensionManager::notifyBreakpointsChanged(const QString &filePath)

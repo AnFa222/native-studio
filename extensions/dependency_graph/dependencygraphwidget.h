@@ -1,0 +1,65 @@
+#pragma once
+
+#include "dependencyanalyzer.h"
+
+#include <QWidget>
+
+#include <functional>
+
+class QComboBox;
+class QGraphicsScene;
+class QGraphicsView;
+class QLabel;
+class QPushButton;
+class QSpinBox;
+
+// Dock view showing what a function / method / class uses and what uses it.
+class DependencyGraphWidget final : public QWidget
+{
+    Q_OBJECT
+
+public:
+    struct Host
+    {
+        std::function<QStringList()> projectFiles;
+        std::function<QString(const QString &)> readFile;
+        std::function<QByteArray(const QString &)> symbolsJson;
+        std::function<QString()> activePath;
+        std::function<bool(int *, int *)> cursor;
+        std::function<void(const QString &, int)> reveal;
+        std::function<void(const QString &)> message;
+    };
+
+    explicit DependencyGraphWidget(QWidget *parent = nullptr);
+
+    void setHost(Host host) { m_host = std::move(host); }
+    // Re-indexes the project and shows the graph for the symbol under the editor cursor.
+    void focusOnCursor();
+    void focusOnSymbol(int symbolId);
+    void rebuildIndex();
+
+    [[nodiscard]] const DependencyAnalyzer::Index &index() const { return m_index; }
+    [[nodiscard]] int focusedSymbol() const { return m_focus; }
+    [[nodiscard]] int shownNodes() const { return m_shownNodes; }
+    [[nodiscard]] int shownEdges() const { return m_shownEdges; }
+
+private:
+    void redraw();
+    void goBack();
+    void exportImage();
+    void showEmpty(const QString &text);
+
+    Host m_host;
+    DependencyAnalyzer::Index m_index;
+    int m_focus = -1;
+    int m_shownNodes = 0;
+    int m_shownEdges = 0;
+    QList<int> m_history;
+    QLabel *m_title = nullptr;
+    QLabel *m_status = nullptr;
+    QComboBox *m_direction = nullptr;
+    QSpinBox *m_depth = nullptr;
+    QPushButton *m_back = nullptr;
+    QGraphicsScene *m_scene = nullptr;
+    QGraphicsView *m_view = nullptr;
+};

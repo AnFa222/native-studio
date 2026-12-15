@@ -12,6 +12,8 @@
 #include "quickfixes.h"
 #include "settingsbackup.h"
 #include "updatechecker.h"
+#include "symbolranges.h"
+#include "dependencyanalyzer.h"
 #include "projectsearchwidget.h"
 #include "pluginmanagerdialog.h"
 #include "projectexplorer.h"
@@ -63,6 +65,9 @@
 #include <QTextDocument>
 #include <QTextLayout>
 #include <QTreeWidget>
+#include <QGraphicsItem>
+#include <QGraphicsScene>
+#include <QGraphicsView>
 #include <QToolBar>
 #include <QToolButton>
 
@@ -185,6 +190,10 @@ private slots:
     void updateCheckerComparesVersions();
     void settingsBackupRoundTrips();
     void settingsDialogExposesNewFeatures();
+    void symbolRangesFindBodies();
+    void dependencyAnalyzerLinksSymbols();
+    void hostExposesSymbolsAndProjectFiles();
+    void dependencyGraphExtensionShowsGraph();
     void cppDebuggerDrivesGdbEndToEnd();
     void codeTidyFormatsDocumentAndSave();
     void extensionManagerShowsManifestControls();
@@ -2956,6 +2965,282 @@ void EditorTests::settingsDialogExposesNewFeatures()
     again.findChild<QCheckBox *>(QStringLiteral("editorMinimapSetting"))->setChecked(false);
     QMetaObject::invokeMethod(&again, "restoreDefaults");
     QVERIFY(again.findChild<QCheckBox *>(QStringLiteral("editorMinimapSetting"))->isChecked());
+}
+
+namespace {
+CodeEditor *activeEditorOf(MainWindow &window)
+{
+    const auto editors = window.findChildren<CodeEditor *>();
+    for (CodeEditor *editor : editors)
+        if (editor->isVisibleTo(&window)) return editor;
+    return editors.isEmpty() ? nullptr : editors.first();
+}
+}
+
+void EditorTests::symbolRangesFindBodies()
+{
+    const auto symbol = [](const char *name, int line, int column = 0) {
+        CodeSymbol s;
+        s.name = QString::fromLatin1(name);
+        s.kind = QStringLiteral("function");
+        s.line = line;
+        s.column = column;
+        return s;
+    };
+    const QString cpp = QStringLiteral(
+        "int a(int x) {\n  if (x) {\n    return 1; // }\n  }\n  return \"}\"[0];\n}\n"      // 0..5
+        "int decl(int);\n"                                                                  // 6
+        "class K {\n public:\n  void m(\n      int y) {\n  }\n};\n"                          // 7..12
+        "int after() { return 0; }\n");                                                     // 13
+    const QList<int> ends = SymbolRanges::endLines(cpp, {symbol("a", 0), symbol("decl", 6), symbol("K", 7),
+                                                         symbol("m", 9), symbol("after", 13)});
+    QCOMPARE(ends, (QList<int>{5, 6, 12, 11, 13}));
+
+    const QString python = QStringLiteral(
+        "def outer():\n    x = 1\n\n    def inner():\n        return x\n\n    return inner\n\nvalue = 3\n");
+    const QList<int> pyEnds = SymbolRanges::endLines(python, {symbol("outer", 0), symbol("inner", 3)});
+    QCOMPARE(pyEnds, (QList<int>{6, 4}));
+
+    QVERIFY(SymbolRanges::isCodeKind(QStringLiteral("method")));
+    QVERIFY(SymbolRanges::isCodeKind(QStringLiteral("enum_class")));
+    QVERIFY(!SymbolRanges::isCodeKind(QStringLiteral("macro")));
+    QVERIFY(SymbolRanges::endLines(QString{}, {}).isEmpty());
+}
+
+void EditorTests::dependencyAnalyzerLinksSymbols()
+{
+    using namespace DependencyAnalyzer;
+    const auto json = [](std::initializer_list<std::tuple<const char *, const char *, int, int>> items) {
+        QJsonArray array;
+        for (const auto &[name, kind, line, end] : items)
+            array.push_back(QJsonObject{{QStringLiteral("name"), QString::fromLatin1(name)},
+                                        {QStringLiteral("kind"), QString::fromLatin1(kind)},
+                                        {QStringLiteral("line"), line}, {QStringLiteral("endLine"), end},
+                                        {QStringLiteral("depth"), 0}});
+        return QJsonDocument(array).toJson(QJsonDocument::Compact);
+    };
+    SourceFile geometry;
+    geometry.path = QStringLiteral("C:/p/geometry.cpp");
+    geometry.text = QStringLiteral(
+        "double square(double x) {\n  return x * x; // calls helper() only in a comment\n}\n"    // 1-3
+        "class Circle {\n  double area(double r) {\n    return 3.14 * square(r);\n  }\n};\n"      // 4-8
+        "double total(double r) {\n  Circle c;\n  return c.area(r) + square(r) + \"square\";\n}\n"); // 9-12
+    geometry.symbolsJson = json({{"square", "function", 1, 3}, {"Circle", "class", 4, 8}, {"area", "function", 5, 7},
+                                 {"total", "function", 9, 12}, {"MAX", "macro", 13, 13}});
+    SourceFile app;
+    app.path = QStringLiteral("C:/p/app.py");
+    app.text = QStringLiteral("def main():\n    # total is mentioned in a comment\n    print(total(2))\n    return Circle\n");
+    app.symbolsJson = json({{"main", "function", 1, 4}});
+
+    const Index index = build({geometry, app});
+    QCOMPARE(index.symbols.size(), 5);          // the macro is not a code symbol
+    const auto id = [&index](const char *name) {
+        for (const auto &s : index.symbols) if (s.name == QLatin1String(name)) return s.id;
+        return -1;
+    };
+    const int square = id("square"), circle = id("Circle"), area = id("area"), total = id("total"), mainFn = id("main");
+    QVERIFY(square >= 0 && circle >= 0 && area >= 0 && total >= 0 && mainFn >= 0);
+    QCOMPARE(index.uses.value(area), (QList<int>{square}));
+    QCOMPARE(index.uses.value(total), (QList<int>{square, circle, area}));     // strings/comments ignored
+    QCOMPARE(index.uses.value(mainFn), (QList<int>{circle, total}));            // '#' comment ignored in .py
+    QVERIFY(!index.uses.value(circle).contains(area));                          // members are not dependencies
+    QVERIFY(index.uses.value(circle).contains(square));                         // but what they use is
+    QVERIFY(index.usedBy.value(square).contains(total));
+    QVERIFY(!index.uses.value(square).contains(square));
+    QCOMPARE(symbolAt(index, geometry.path, 6), area);                          // innermost wins over the class
+    QCOMPARE(symbolAt(index, geometry.path, 8), circle);
+    QCOMPARE(symbolAt(index, geometry.path, 13), -1);
+
+    const Graph both = subgraph(index, total, 1, Direction::Both);
+    QSet<int> shown;
+    for (const auto &n : both.nodes) shown.insert(n.id);
+    QCOMPARE(shown, (QSet<int>{total, square, circle, area, mainFn}));
+    for (const auto &n : both.nodes) {
+        if (n.id == mainFn) QCOMPARE(n.layer, -1);
+        if (n.id == square) QCOMPARE(n.layer, 1);
+    }
+    const Graph usesOnly = subgraph(index, mainFn, 2, Direction::Uses);
+    QSet<int> reach;
+    for (const auto &n : usesOnly.nodes) reach.insert(n.id);
+    QVERIFY(reach.contains(square));                                            // main -> total -> square
+    const Graph usedByOnly = subgraph(index, square, 1, Direction::UsedBy);
+    QCOMPARE(usedByOnly.nodes.size(), 1 + index.usedBy.value(square).size());
+    QVERIFY(subgraph(index, 99, 1, Direction::Both).nodes.isEmpty());
+    QVERIFY(subgraph(index, total, 5, Direction::Both, 3).truncated);
+}
+
+void EditorTests::hostExposesSymbolsAndProjectFiles()
+{
+    ApplicationSettingsGuard settingsGuard;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString source = dir.filePath(QStringLiteral("shapes.cpp"));
+    {
+        QFile file(source);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("double square(double x) {\n  return x * x;\n}\n\nvoid use() {\n  square(2);\n}\n");
+    }
+    QTemporaryDir outside;
+    QFile secret(outside.filePath(QStringLiteral("secret.cpp")));
+    QVERIFY(secret.open(QIODevice::WriteOnly));
+    secret.write("int hidden() { return 1; }\n");
+    secret.close();
+
+    MainWindow window;
+    QSignalSpy loaded(&window, &MainWindow::servicesLoaded);
+    window.startDeferredServices();
+    QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 8000);
+    window.openProject(dir.path());
+
+    const QJsonArray symbols = window.symbolsForExtension(source);
+    QCOMPARE(symbols.size(), 2);
+    QCOMPARE(symbols.at(0).toObject().value(QStringLiteral("name")).toString(), QStringLiteral("square"));
+    QCOMPARE(symbols.at(0).toObject().value(QStringLiteral("line")).toInt(), 1);
+    QCOMPARE(symbols.at(0).toObject().value(QStringLiteral("endLine")).toInt(), 3);
+    QCOMPARE(symbols.at(1).toObject().value(QStringLiteral("endLine")).toInt(), 7);
+    QVERIFY(window.projectFilesForExtension().contains(source));
+    QVERIFY(window.projectFileText(source).contains(QStringLiteral("square")));
+    QVERIFY(window.projectFileText(secret.fileName()).isEmpty());               // outside the project
+    QVERIFY(window.projectFileText(dir.filePath(QStringLiteral("../../etc/passwd"))).isEmpty());
+    QVERIFY(window.symbolsForExtension(secret.fileName()).isEmpty());
+
+    window.openFile(source);                                                    // unsaved edits are visible
+    activeEditorOf(window)->moveCursor(QTextCursor::End);
+    activeEditorOf(window)->insertPlainText(QStringLiteral("\nint added() { return 2; }\n"));
+    QVERIFY(window.projectFileText(source).contains(QStringLiteral("added")));
+    QCOMPARE(window.symbolsForExtension(QString{}).size(), 3);                  // "" = the active editor
+    int line = 0, column = 0;
+    QVERIFY(window.activeCursor(&line, &column));
+    QVERIFY(line >= 8);
+}
+
+void EditorTests::dependencyGraphExtensionShowsGraph()
+{
+    ApplicationSettingsGuard settingsGuard;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString source = dir.filePath(QStringLiteral("shapes.cpp"));
+    {
+        QFile file(source);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("double square(double x) {\n  return x * x;\n}\n\n"
+                   "double cube(double x) {\n  return square(x) * x;\n}\n\n"
+                   "double total(double x) {\n  return cube(x) + square(x);\n}\n");
+    }
+    MainWindow window;
+    QSignalSpy loaded(&window, &MainWindow::servicesLoaded);
+    window.startDeferredServices();
+    QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 8000);
+    window.openProject(dir.path());
+    window.openFile(source);
+    QTextCursor cursor(activeEditorOf(window)->document()->findBlockByNumber(5));   // inside cube()
+    activeEditorOf(window)->setTextCursor(cursor);
+
+    QLibrary library(QStringLiteral(QT_TESTCASE_BUILDDIR "/extensions/store/native_dependency_graph"));
+    QVERIFY2(library.load(), qPrintable(library.errorString()));
+    const auto entry = reinterpret_cast<NsExtensionEntryFunction>(library.resolve("ns_extension_entry"));
+    QVERIFY(entry != nullptr);
+    const NsExtensionDescriptor *descriptor = entry();
+
+    // The extension talks to the real window through the same data the ExtensionManager exposes.
+    static MainWindow *hostWindow = nullptr;
+    hostWindow = &window;
+    struct Captured { NsViewSpec view{}; QByteArray viewId, commandId; NsCommandSpec command{}; } captured;
+    static Captured *capture = nullptr;
+    capture = &captured;
+    static const auto copyFn = [](const QByteArray &bytes, char *buffer, size_t capacity) -> size_t {
+        if (buffer && capacity >= size_t(bytes.size())) std::memcpy(buffer, bytes.constData(), size_t(bytes.size()));
+        return size_t(bytes.size());
+    };
+    NsHostApi api{};
+    api.struct_size = sizeof(NsHostApi);
+    api.abi_version = NS_EXTENSION_ABI_VERSION;
+    api.register_command = [](void *, NsExtensionHandle, const NsCommandSpec *command) -> int32_t {
+        capture->command = *command;
+        capture->commandId = QByteArray(command->id.data, qsizetype(command->id.size));
+        return 1;
+    };
+    api.register_view = [](void *, NsExtensionHandle, const NsViewSpec *view) -> int32_t {
+        capture->view = *view;
+        capture->viewId = QByteArray(view->id.data, qsizetype(view->id.size));
+        return 1;
+    };
+    api.show_view = [](void *, NsStringView) -> int32_t { return 1; };
+    api.show_message = [](void *, NsStringView, uint32_t) {};
+    api.get_active_document_path = [](void *, char *b, size_t c) -> size_t { return copyFn(hostWindow->activeFilePath().toUtf8(), b, c); };
+    api.get_active_cursor = [](void *, uint32_t *l, uint32_t *col) -> int32_t {
+        int line = 0, column = 0;
+        if (!hostWindow->activeCursor(&line, &column)) return 0;
+        *l = uint32_t(line); *col = uint32_t(column);
+        return 1;
+    };
+    api.get_document_symbols = [](void *, NsStringView p, char *b, size_t c) -> size_t {
+        return copyFn(QJsonDocument(hostWindow->symbolsForExtension(QString::fromUtf8(p.data, qsizetype(p.size)))).toJson(QJsonDocument::Compact), b, c);
+    };
+    api.list_project_files = [](void *, char *b, size_t c) -> size_t {
+        return copyFn(QJsonDocument(QJsonArray::fromStringList(hostWindow->projectFilesForExtension())).toJson(QJsonDocument::Compact), b, c);
+    };
+    api.read_project_file = [](void *, NsStringView p, char *b, size_t c) -> size_t {
+        return copyFn(hostWindow->projectFileText(QString::fromUtf8(p.data, qsizetype(p.size))).toUtf8(), b, c);
+    };
+    static QString revealed;
+    revealed.clear();
+    api.reveal_file_line = [](void *, NsStringView p, uint32_t line) -> int32_t {
+        revealed = QStringLiteral("%1:%2").arg(QFileInfo(QString::fromUtf8(p.data, qsizetype(p.size))).fileName()).arg(line);
+        return 1;
+    };
+    QCOMPARE(descriptor->activate(descriptor->extension_context, &api, nullptr), 0);
+    QCOMPARE(captured.viewId, QByteArray("dependency.graph"));
+    QCOMPARE(captured.commandId, QByteArray("dev.nativestudio.dependency_graph.show"));
+
+    QWidget parent;
+    parent.resize(900, 500);
+    parent.show();
+    auto *created = static_cast<QWidget *>(captured.view.create(captured.view.user_data, &parent, NsStringView{}));
+    QVERIFY(created != nullptr);
+    created->setParent(&parent);
+    created->resize(900, 500);
+    created->show();
+    captured.command.callback(captured.command.user_data, nullptr);             // "Show Dependency Graph"
+
+    auto *title = created->findChild<QLabel *>(QStringLiteral("dependencyGraphTitle"));
+    auto *status = created->findChild<QLabel *>(QStringLiteral("dependencyGraphStatus"));
+    auto *view = created->findChild<QGraphicsView *>(QStringLiteral("dependencyGraphView"));
+    QVERIFY(title && status && view);
+    QVERIFY2(title->text().contains(QStringLiteral("cube")), qPrintable(title->text()));
+    QVERIFY2(status->text().contains(QStringLiteral("3 symbols, 3 links")), qPrintable(status->text()));
+    QVERIFY2(status->text().contains(QStringLiteral("showing 3 nodes, 2 links")), qPrintable(status->text()));
+    QVERIFY(created->grab().toImage().width() > 0);
+
+    // Direction and depth controls redraw: cube uses square (1 link) and is used by total (1 link).
+    auto *direction = created->findChild<QComboBox *>(QStringLiteral("dependencyGraphDirection"));
+    direction->setCurrentIndex(1);
+    QVERIFY2(status->text().contains(QStringLiteral("showing 2 nodes, 1 links")), qPrintable(status->text()));
+    direction->setCurrentIndex(0);
+
+    // Clicking a node reveals it in the editor; double-clicking re-centres the graph on it.
+    const auto items = view->scene()->items();
+    QGraphicsItem *square = nullptr;
+    for (QGraphicsItem *item : items)
+        if (item->toolTip().startsWith(QStringLiteral("function square"))) square = item;
+    QVERIFY(square != nullptr);
+    const QPoint center = view->mapFromScene(square->sceneBoundingRect().center());
+    QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, center);
+    QCOMPARE(revealed, QStringLiteral("shapes.cpp:1"));
+    QTest::mouseDClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, center);
+    QVERIFY2(title->text().contains(QStringLiteral("square")), qPrintable(title->text()));
+    auto *back = created->findChild<QPushButton *>(QStringLiteral("dependencyGraphBack"));
+    QVERIFY(back->isEnabled());
+    back->click();
+    QVERIFY(title->text().contains(QStringLiteral("cube")));
+
+    // Outside any function the view says so instead of drawing a stale graph.
+    activeEditorOf(window)->setTextCursor(QTextCursor(activeEditorOf(window)->document()->findBlockByNumber(3)));
+    captured.command.callback(captured.command.user_data, nullptr);
+    QVERIFY(title->text().isEmpty());
+
+    delete created;
+    descriptor->deactivate(descriptor->extension_context);
 }
 
 QTEST_MAIN(EditorTests)

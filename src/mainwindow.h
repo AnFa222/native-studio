@@ -12,6 +12,7 @@ struct ProjectTask;
 class UpdateChecker;
 class CodeEditor;
 class QAction;
+class QJsonArray;
 class QDragEnterEvent;
 class QDropEvent;
 class QIcon;
@@ -63,6 +64,11 @@ public:
                              const QString &workingDirectory = {});
     bool showExtensionView(const QString &viewId);
     bool revealExtensionLocation(const QString &path, int line);
+    // Data for native extensions (see extension_api.h).
+    bool activeCursor(int *line, int *column) const;
+    [[nodiscard]] QJsonArray symbolsForExtension(const QString &path) const;
+    [[nodiscard]] QStringList projectFilesForExtension() const;
+    [[nodiscard]] QString projectFileText(const QString &path) const;
     void setExtensionFileDecorations(const QString &extensionId,
                                      const QList<ExplorerFileDecoration> &decorations);
     [[nodiscard]] QList<int> breakpointsForFile(const QString &path) const;

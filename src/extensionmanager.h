@@ -137,6 +137,10 @@ private:
                                              void *userData);
     static size_t hostGetActiveDocumentText(void *hostContext, char *buffer, size_t capacity);
     static size_t hostGetActiveDocumentPath(void *hostContext, char *buffer, size_t capacity);
+    static int32_t hostGetActiveCursor(void *hostContext, uint32_t *line, uint32_t *column);
+    static size_t hostGetDocumentSymbols(void *hostContext, NsStringView path, char *buffer, size_t capacity);
+    static size_t hostListProjectFiles(void *hostContext, char *buffer, size_t capacity);
+    static size_t hostReadProjectFile(void *hostContext, NsStringView path, char *buffer, size_t capacity);
     static int32_t hostRevealFileLine(void *hostContext, NsStringView path, uint32_t line);
     static size_t hostGetBreakpoints(void *hostContext, NsStringView path, uint32_t *lines,
                                      size_t capacity);
