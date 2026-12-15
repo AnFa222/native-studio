@@ -142,3 +142,21 @@ public:
 
 #define LanguageBuildProvider_iid "dev.nativestudio.LanguageBuildProvider/1.0"
 Q_DECLARE_INTERFACE(LanguageBuildProvider, LanguageBuildProvider_iid)
+
+struct CommentSyntax
+{
+    QString line;        // e.g. "//" or "#"
+    QString blockStart;  // e.g. "/*" or "<!--" (used when the language has no line comment)
+    QString blockEnd;
+    [[nodiscard]] bool isValid() const { return !line.isEmpty() || !blockStart.isEmpty(); }
+};
+
+class LanguageCommentProvider
+{
+public:
+    virtual ~LanguageCommentProvider() = default;
+    [[nodiscard]] virtual CommentSyntax commentSyntax() const = 0;
+};
+
+#define LanguageCommentProvider_iid "dev.nativestudio.LanguageCommentProvider/1.0"
+Q_DECLARE_INTERFACE(LanguageCommentProvider, LanguageCommentProvider_iid)

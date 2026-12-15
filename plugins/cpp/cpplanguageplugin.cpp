@@ -749,3 +749,8 @@ QWidget *CppLanguagePlugin::createSettingsWidget(QWidget *parent)
     });
     return page;
 }
+
+CommentSyntax CppLanguagePlugin::commentSyntax() const
+{
+    return {QStringLiteral("//"), QStringLiteral("/*"), QStringLiteral("*/")};
+}

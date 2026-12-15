@@ -3,6 +3,7 @@
 #include "languageplugin.h"
 
 #include <QColor>
+#include <QPair>
 #include <QPlainTextEdit>
 
 #include <functional>
@@ -10,6 +11,7 @@
 class QCompleter;
 class QEvent;
 class QKeyEvent;
+class QTextBlock;
 class QMouseEvent;
 class QPaintEvent;
 class QResizeEvent;
@@ -47,7 +49,24 @@ public:
     [[nodiscard]] QList<int> breakpoints() const;
     void setExecutionLine(int line);
     [[nodiscard]] int executionLine() const;
-    void handleGutterClick(int y);
+    void handleGutterClick(const QPoint &position);
+
+    // Code folding (indentation based, works for braces and Python alike).
+    void toggleFoldAtLine(int line);          // 1-based
+    void foldAtCursor();
+    void unfoldAtCursor();
+    void foldAll();
+    void unfoldAll();
+    [[nodiscard]] bool isFolded(int line) const;
+
+    // Line operations.
+    void moveLines(int direction);            // -1 up, +1 down
+    void duplicateLines();
+    void deleteLines();
+    void toggleComment();
+    void indentSelection();
+    void outdentSelection();
+    void setCommentSyntaxProvider(std::function<CommentSyntax()> provider);
 
     // Per-document format shown in the status bar.
     [[nodiscard]] LineEnding lineEnding() const { return m_lineEnding; }
@@ -69,6 +88,7 @@ signals:
 protected:
     bool event(QEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
@@ -86,6 +106,14 @@ private:
     [[nodiscard]] QString currentWordPrefix() const;
     [[nodiscard]] const CodeDiagnostic *diagnosticAt(int documentPosition) const;
     bool insertAutoIndentedNewLine();
+    [[nodiscard]] int blockIndentColumns(const QTextBlock &block) const;
+    [[nodiscard]] bool isFoldStart(const QTextBlock &block) const;
+    [[nodiscard]] int foldEndBlock(const QTextBlock &start) const;   // block number, -1 if none
+    void foldBlock(QTextBlock start);
+    void unfoldBlock(QTextBlock start);
+    void refreshAfterFold(int firstBlock, int lastBlock);
+    void ensureCursorUnfolded();
+    [[nodiscard]] QPair<int, int> selectedBlockRange() const;
     bool deleteIndentationBack();
 
     QString m_filePath;
@@ -109,6 +137,7 @@ private:
     bool m_showLineNumbers = true;
     int m_tabSize = 4;
     std::function<int(const QString &)> m_indentationDeltaProvider;
+    std::function<CommentSyntax()> m_commentProvider;
     QColor m_currentLineColor;
     QColor m_gutterBackground;
     QColor m_gutterBorder;

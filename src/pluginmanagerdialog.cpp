@@ -232,7 +232,7 @@ void PluginManagerDialog::refreshCatalog()
                 indexReply->deleteLater();
                 return;
             }
-            const auto index = QJsonDocument::fromJson(indexReply->readAll()).object();
+            const auto index = QJsonDocument::fromJson(ReleaseCatalog::withoutBom(indexReply->readAll())).object();
             indexReply->deleteLater();
             m_remotePlugins.clear();
             for (const auto &value : index.value(QStringLiteral("plugins")).toArray()) {

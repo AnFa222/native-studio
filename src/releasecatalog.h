@@ -20,6 +20,14 @@ constexpr auto PluginsTagPrefix = "plugins-v";
 constexpr auto ExtensionsTagPrefix = "extensions-v";
 constexpr auto IndexAssetName = "index.json";
 
+// Release files written by some Windows tools start with a UTF-8 byte-order mark, which
+// QJsonDocument refuses; strip it before parsing.
+[[nodiscard]] inline QByteArray withoutBom(QByteArray data)
+{
+    if (data.startsWith("\xEF\xBB\xBF")) data.remove(0, 3);
+    return data;
+}
+
 struct ReleaseInfo
 {
     QString tag;

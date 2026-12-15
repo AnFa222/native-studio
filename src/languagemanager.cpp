@@ -268,3 +268,15 @@ LanguageBuildProvider *LanguageManager::buildProvider(const QString &filePath) c
             return qobject_cast<LanguageBuildProvider *>(loaded.instance);
     return nullptr;
 }
+
+CommentSyntax LanguageManager::commentSyntax(const QString &filePath) const
+{
+    auto *plugin = m_byExtension.value(QFileInfo(filePath).suffix().toLower(), nullptr);
+    if (!plugin) return {};
+    for (const auto &loaded : m_plugins)
+        if (loaded.plugin == plugin) {
+            const auto *provider = qobject_cast<LanguageCommentProvider *>(loaded.instance);
+            return provider ? provider->commentSyntax() : CommentSyntax{};
+        }
+    return {};
+}

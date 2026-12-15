@@ -6,11 +6,12 @@
 
 class CppLanguagePlugin final : public QObject, public LanguagePlugin,
                                 public LanguageIndentationProvider, public LanguageSymbolProvider,
+                                public LanguageCommentProvider,
                                 public LanguageBuildProvider, public LanguageSettingsProvider
 {
     Q_OBJECT
     Q_PLUGIN_METADATA(IID LanguagePlugin_iid FILE "cppplugin.json")
-    Q_INTERFACES(LanguagePlugin LanguageIndentationProvider LanguageSymbolProvider
+    Q_INTERFACES(LanguagePlugin LanguageIndentationProvider LanguageSymbolProvider LanguageCommentProvider
                  LanguageBuildProvider LanguageSettingsProvider)
 
 public:
@@ -21,6 +22,7 @@ public:
     [[nodiscard]] QList<CodeDiagnostic> diagnostics(const QString &documentText) const override;
     [[nodiscard]] int indentationDeltaAfterLine(const QString &lineText) const override;
     [[nodiscard]] QList<CodeSymbol> documentSymbols(const QString &documentText) const override;
+    [[nodiscard]] CommentSyntax commentSyntax() const override;
     [[nodiscard]] RunConfiguration runConfiguration(const QString &filePath) const override;
 
     [[nodiscard]] RunConfiguration buildConfiguration(const QString &filePath) const override;

@@ -12,6 +12,7 @@
 #include "quickopendialog.h"
 #include "settingsdialog.h"
 #include "terminalwidget.h"
+#include "textreplace.h"
 
 #include <QAction>
 #include <QApplication>
@@ -34,6 +35,8 @@
 #include <QHash>
 #include <QHeaderView>
 #include <QHBoxLayout>
+#include <QInputDialog>
+#include <QRegularExpression>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenuBar>
@@ -119,6 +122,9 @@ QString buildStyleSheet(bool light)
         QStatusBar QLabel { color: $muted$; padding: 0 8px; background: transparent; }
         QStatusBar QToolButton { color: $muted$; padding: 0 8px; border: 0; border-radius: 0; background: transparent; }
         QStatusBar QToolButton:hover { background: $hover$; color: $textStrong$; }
+        QWidget#breadcrumbBar { background: $surface$; border-bottom: 1px solid $border$; }
+        QLabel#breadcrumbLabel { color: $muted$; font-size: 12px; }
+        QLabel#breadcrumbLabel a { color: $muted$; }
         QDialog#commandPalette { background: $elevated$; border: 1px solid $borderStrong$; border-radius: 12px; }
         QDialog#commandPalette QLineEdit { border: 0; border-bottom: 1px solid $border$; border-radius: 0; padding: 12px 14px; font-size: 14px; background: transparent; }
         QDialog#commandPalette QListWidget { border: 0; background: transparent; padding: 4px; }
@@ -273,6 +279,15 @@ public:
         m_title->setAttribute(Qt::WA_TransparentForMouseEvents, true);
         layout->addWidget(m_title, 1);
 
+        m_expandButton = new QToolButton(this);
+        m_expandButton->setObjectName(QStringLiteral("dockExpandButton"));
+        m_expandButton->setAutoRaise(true);
+        m_expandButton->setText(QStringLiteral("\u2922"));
+        m_expandButton->setToolTip(tr("Open in editor area (large view)"));
+        m_expandButton->setCursor(Qt::ArrowCursor);
+        m_expandButton->setVisible(false);
+        layout->addWidget(m_expandButton);
+
         auto *floatButton = new QToolButton(this);
         floatButton->setObjectName(QStringLiteral("dockFloatButton"));
         floatButton->setAutoRaise(true);
@@ -295,6 +310,13 @@ public:
             dock->setFloating(!dock->isFloating());
             dock->show();
         });
+    }
+
+public:
+    void setExpandHandler(std::function<void()> handler)
+    {
+        connect(m_expandButton, &QToolButton::clicked, this, std::move(handler));
+        m_expandButton->setVisible(true);
     }
 
 protected:
@@ -378,6 +400,7 @@ private:
         });
     }
 
+    QToolButton *m_expandButton = nullptr;
     QPoint m_pressPosition;
     bool m_pressed = false;
     bool m_dragging = false;
@@ -570,7 +593,40 @@ MainWindow::MainWindow(QWidget *parent)
     m_editorSplitter->setObjectName(QStringLiteral("editorSplitter"));
     m_editorSplitter->addWidget(m_tabs);
     m_editorSplitter->installEventFilter(this);
-    setCentralWidget(m_editorSplitter);
+    {
+        auto *central = new QWidget(this);
+        central->setObjectName(QStringLiteral("editorArea"));
+        auto *centralLayout = new QVBoxLayout(central);
+        centralLayout->setContentsMargins(0, 0, 0, 0);
+        centralLayout->setSpacing(0);
+        m_breadcrumbBar = new QWidget(central);
+        m_breadcrumbBar->setObjectName(QStringLiteral("breadcrumbBar"));
+        m_breadcrumbBar->setAttribute(Qt::WA_StyledBackground, true);
+        auto *crumbLayout = new QHBoxLayout(m_breadcrumbBar);
+        crumbLayout->setContentsMargins(12, 3, 12, 3);
+        m_breadcrumbLabel = new QLabel(m_breadcrumbBar);
+        m_breadcrumbLabel->setObjectName(QStringLiteral("breadcrumbLabel"));
+        m_breadcrumbLabel->setTextFormat(Qt::RichText);
+        m_breadcrumbLabel->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+        crumbLayout->addWidget(m_breadcrumbLabel, 1);
+        m_breadcrumbBar->setVisible(false);
+        centralLayout->addWidget(m_breadcrumbBar);
+        centralLayout->addWidget(m_editorSplitter, 1);
+        setCentralWidget(central);
+        m_breadcrumbTimer = new QTimer(this);
+        m_breadcrumbTimer->setSingleShot(true);
+        m_breadcrumbTimer->setInterval(250);
+        connect(m_breadcrumbTimer, &QTimer::timeout, this, [this] {
+            m_breadcrumbRevision = -1;
+            updateBreadcrumbs();
+        });
+        connect(m_breadcrumbLabel, &QLabel::linkActivated, this, [this](const QString &link) {
+            if (!link.startsWith(QStringLiteral("line:"))) return;
+            if (auto *editor = currentEditor()) {
+                revealExtensionLocation(editor->filePath(), link.mid(5).toInt());
+            }
+        });
+    }
 
     m_dockDropOverlay = new DockDropOverlay(this);
 
@@ -937,7 +993,7 @@ void MainWindow::configureDockWidget(QDockWidget *dock)
     // Native QDockWidget movement can re-enter the Windows move loop while extensions
     // rebuild their views. All movement is instead handled by DockTitleBar's Qt drag.
     dock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetFloatable);
-    dock->setTitleBarWidget(new DockTitleBar(
+    auto *titleBar = new DockTitleBar(
         dock,
         [this](QDockWidget *dragged) { beginDockDrag(dragged); },
         [this](QDockWidget *dragged, const QPoint &globalPosition) {
@@ -945,7 +1001,41 @@ void MainWindow::configureDockWidget(QDockWidget *dock)
         },
         [this](QDockWidget *dragged, const QPoint &globalPosition, bool cancelled) {
             finishDockDrag(dragged, globalPosition, cancelled);
-        }));
+        });
+    if (dock->objectName() != QStringLiteral("projectExplorerDock"))
+        titleBar->setExpandHandler([this, dock] { moveDockToEditor(dock); });
+    dock->setTitleBarWidget(titleBar);
+}
+
+void MainWindow::moveDockToEditor(QDockWidget *dock)
+{
+    QWidget *widget = dock ? dock->widget() : nullptr;
+    if (!widget || m_dockedInEditor.contains(widget)) return;
+    auto *placeholder = new QLabel(tr("Shown in the editor area — close that tab to bring it back."));
+    placeholder->setAlignment(Qt::AlignCenter);
+    placeholder->setWordWrap(true);
+    dock->setWidget(placeholder);
+    widget->setParent(nullptr);
+    QTabWidget *tabs = m_activeTabs ? m_activeTabs : m_tabs;
+    const int index = tabs->addTab(widget, dock->windowTitle());
+    installTabCloseButton(tabs, index);
+    m_dockedInEditor.insert(widget, dock);
+    tabs->setCurrentIndex(index);
+    dock->hide();
+}
+
+bool MainWindow::restoreDockedView(QWidget *widget)
+{
+    const auto it = m_dockedInEditor.find(widget);
+    if (it == m_dockedInEditor.end()) return false;
+    QDockWidget *dock = it.value();
+    m_dockedInEditor.erase(it);
+    if (dock) {
+        dock->setWidget(widget);
+        dock->show();
+        dock->raise();
+    }
+    return true;
 }
 
 void MainWindow::beginDockDrag(QDockWidget *dock)
@@ -1034,7 +1124,10 @@ QRect MainWindow::dockDropGeometry(const QPoint &position) const
     const int bottomEdge = qMax(90, height() / 6);
     if (position.y() >= height() - bottomEdge)
         return QRect(0, height() - bottomEdge, width(), bottomEdge);
-    return {};
+    // Middle of the window: open the panel as a large tab in the editor area.
+    const QRect editorArea(m_editorSplitter->mapTo(const_cast<MainWindow *>(this), QPoint()),
+                           m_editorSplitter->size());
+    return editorArea.contains(position) ? editorArea.adjusted(2, 2, -2, -2) : QRect{};
 }
 
 bool MainWindow::placeDockWidget(QDockWidget *dock, const QPoint &position)
@@ -1057,6 +1150,10 @@ bool MainWindow::placeDockWidget(QDockWidget *dock, const QPoint &position)
         addDockWidget(Qt::RightDockWidgetArea, dock);
     } else if (position.y() >= height() - qMax(90, height() / 6)) {
         addDockWidget(Qt::BottomDockWidgetArea, dock);
+    } else if (QRect(m_editorSplitter->mapTo(this, QPoint()), m_editorSplitter->size()).contains(position)
+               && dock->objectName() != QStringLiteral("projectExplorerDock")) {
+        moveDockToEditor(dock);
+        return true;
     } else {
         return false;
     }
@@ -1168,6 +1265,55 @@ void MainWindow::createActions()
     paletteAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+P")));
     auto *resetLayoutAction = viewMenu->addAction(tr("Reset Layout"), this, &MainWindow::resetLayout);
     resetLayoutAction->setObjectName(QStringLiteral("resetLayoutAction"));
+    editMenu->addSeparator();
+    const auto editorAction = [this, editMenu](const QString &text, const char *name,
+                                               const QList<QKeySequence> &keys,
+                                               std::function<void(CodeEditor *)> work) {
+        QAction *action = editMenu->addAction(text, this, [this, work] {
+            if (auto *editor = currentEditor()) work(editor);
+        });
+        action->setObjectName(QString::fromLatin1(name));
+        action->setShortcuts(keys);
+        return action;
+    };
+    editorAction(tr("Move Line Up"), "moveLineUpAction", {QKeySequence(QStringLiteral("Alt+Up"))},
+                 [](CodeEditor *e) { e->moveLines(-1); });
+    editorAction(tr("Move Line Down"), "moveLineDownAction", {QKeySequence(QStringLiteral("Alt+Down"))},
+                 [](CodeEditor *e) { e->moveLines(1); });
+    editorAction(tr("Duplicate Line"), "duplicateLineAction",
+                 {QKeySequence(QStringLiteral("Shift+Alt+Down"))}, [](CodeEditor *e) { e->duplicateLines(); });
+    editorAction(tr("Delete Line"), "deleteLineAction", {QKeySequence(QStringLiteral("Ctrl+Shift+K"))},
+                 [](CodeEditor *e) { e->deleteLines(); });
+    editorAction(tr("Toggle Line Comment"), "toggleCommentAction", {QKeySequence(QStringLiteral("Ctrl+/"))},
+                 [](CodeEditor *e) { e->toggleComment(); });
+    editorAction(tr("Indent Selection"), "indentSelectionAction", {QKeySequence(QStringLiteral("Ctrl+]"))},
+                 [](CodeEditor *e) { e->indentSelection(); });
+    editorAction(tr("Outdent Selection"), "outdentSelectionAction", {QKeySequence(QStringLiteral("Ctrl+["))},
+                 [](CodeEditor *e) { e->outdentSelection(); });
+    editMenu->addSeparator();
+    editorAction(tr("Fold"), "foldAction",
+                 {QKeySequence(QStringLiteral("Ctrl+Shift+[")), QKeySequence(QStringLiteral("Ctrl+Shift+{"))},
+                 [](CodeEditor *e) { e->foldAtCursor(); });
+    editorAction(tr("Unfold"), "unfoldAction",
+                 {QKeySequence(QStringLiteral("Ctrl+Shift+]")), QKeySequence(QStringLiteral("Ctrl+Shift+}"))},
+                 [](CodeEditor *e) { e->unfoldAtCursor(); });
+    editorAction(tr("Fold All"), "foldAllAction", {QKeySequence(QStringLiteral("Ctrl+K, Ctrl+0"))},
+                 [](CodeEditor *e) { e->foldAll(); });
+    editorAction(tr("Unfold All"), "unfoldAllAction", {QKeySequence(QStringLiteral("Ctrl+K, Ctrl+J"))},
+                 [](CodeEditor *e) { e->unfoldAll(); });
+    {
+        auto *symbolFile = editMenu->addAction(tr("Go to Symbol in File…"), this,
+                                               [this] { showSymbolPicker(false); });
+        symbolFile->setObjectName(QStringLiteral("goToSymbolInFileAction"));
+        symbolFile->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+O")));
+        auto *symbolProject = editMenu->addAction(tr("Go to Symbol in Project…"), this,
+                                                  [this] { showSymbolPicker(true); });
+        symbolProject->setObjectName(QStringLiteral("goToSymbolInProjectAction"));
+        symbolProject->setShortcut(QKeySequence(QStringLiteral("Ctrl+T")));
+        auto *rename = editMenu->addAction(tr("Rename Symbol…"), this, &MainWindow::renameSymbol);
+        rename->setObjectName(QStringLiteral("renameSymbolAction"));
+        rename->setShortcut(QKeySequence(Qt::Key_F2));
+    }
     auto *definitionAction = editMenu->addAction(tr("Go to Definition"), this, [this] {
         if (auto *editor = currentEditor()) editor->requestDefinitionAtCursor();
     });
@@ -1473,6 +1619,7 @@ void MainWindow::configureEditorGroup(QTabWidget *tabs)
         updateOutline(currentEditor());
         updateLanguageStatusWidgets();
         updateFormatStatus();
+        updateBreadcrumbs();
         if (m_findBar && m_findBar->isVisible()) positionFindBar();
     });
     connect(tabs->tabBar(), &QTabBar::tabBarClicked, this, [this, tabs] {
@@ -1515,6 +1662,9 @@ CodeEditor *MainWindow::addEditor(const QString &title)
     QTabWidget *tabs = m_activeTabs ? m_activeTabs : m_tabs;
     auto *editor = new CodeEditor(tabs);
     editor->setAcceptDrops(false);
+    editor->setCommentSyntaxProvider([this, editor] {
+        return m_languageManager->commentSyntax(editor->filePath());
+    });
     editor->setIndentationDeltaProvider([this, editor](const QString &lineText) {
         return m_languageManager->indentationDeltaAfterLine(editor->filePath(), lineText);
     });
@@ -1525,6 +1675,12 @@ CodeEditor *MainWindow::addEditor(const QString &title)
             [this, editor] { updateTabTitle(editor); });
     connect(editor, &CodeEditor::cursorPositionDescriptionChanged,
             m_cursorStatus, &QLabel::setText);
+    connect(editor, &CodeEditor::cursorPositionChanged, this, [this, editor] {
+        if (editor == currentEditor()) updateBreadcrumbs();
+    });
+    connect(editor->document(), &QTextDocument::contentsChanged, this, [this, editor] {
+        if (editor == currentEditor() && m_breadcrumbTimer) m_breadcrumbTimer->start();
+    });
     connect(editor, &CodeEditor::breakpointsChanged, this,
             [this, editor] { emit breakpointsChanged(editor->filePath()); });
     connect(editor, &CodeEditor::definitionRequested, this, &MainWindow::goToDefinition);
@@ -1587,6 +1743,7 @@ void MainWindow::closeProject()
         while (tabs->count() > 0) {
             QWidget *editor = tabs->widget(0);
             tabs->removeTab(0);
+            if (restoreDockedView(editor)) continue;
             editor->deleteLater();
         }
     }
@@ -1658,7 +1815,7 @@ void MainWindow::openFile(const QString &path)
 
     CodeEditor *editor = nullptr;
     QTabWidget *tabs = m_activeTabs ? m_activeTabs : m_tabs;
-    if (tabs->count() == 1 && editorAt(tabs, 0)->filePath().isEmpty()
+    if (tabs->count() == 1 && editorAt(tabs, 0) && editorAt(tabs, 0)->filePath().isEmpty()
         && !editorAt(tabs, 0)->document()->isModified() && editorAt(tabs, 0)->document()->isEmpty()) {
         editor = editorAt(tabs, 0);
     } else {
@@ -1886,17 +2043,20 @@ void MainWindow::updateOutline(CodeEditor *editor)
     if (!editor || editor->filePath().isEmpty()) return;
     const auto symbols = m_languageManager->documentSymbols(editor->filePath(), editor->toPlainText());
     QList<QTreeWidgetItem *> parents;
-    for (const auto &symbol : symbols) {
+    for (int index = 0; index < symbols.size(); ++index) {
+        const auto &symbol = symbols.at(index);
         while (parents.size() > symbol.depth) parents.removeLast();
-        QTreeWidgetItem *item = parents.isEmpty()
-            ? new QTreeWidgetItem(m_outlineTree) : new QTreeWidgetItem(parents.last());
+        QTreeWidgetItem *parent = parents.isEmpty() ? nullptr : parents.last();
+        QTreeWidgetItem *item = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_outlineTree);
         item->setText(0, symbol.name);
         item->setText(1, symbol.kind);
         item->setData(0, Qt::UserRole, symbol.line);
         item->setData(1, Qt::UserRole, symbol.column);
-        if (symbol.kind == QStringLiteral("class") || symbol.kind == QStringLiteral("struct")
-            || symbol.kind == QStringLiteral("namespace")) {
-            while (parents.size() < symbol.depth) parents.push_back(item);
+        const bool container = (index + 1 < symbols.size() && symbols.at(index + 1).depth > symbol.depth)
+            || symbol.kind == QStringLiteral("class") || symbol.kind == QStringLiteral("struct")
+            || symbol.kind == QStringLiteral("namespace");
+        if (container) {
+            while (parents.size() < symbol.depth) parents.push_back(parent);
             parents.push_back(item);
         }
     }
@@ -1939,6 +2099,10 @@ void MainWindow::showProjectSearch()
         m_searchDock->setWidget(m_projectSearch);
         configureDockWidget(m_searchDock);
         addDockWidget(Qt::BottomDockWidgetArea, m_searchDock);
+        m_projectSearch->setReplaceApplier([this](const QString &path, const QRegularExpression &regex,
+                                                  const QString &replacement, int onlyLine, bool literal) {
+            return applyReplaceToPath(path, regex, replacement, onlyLine, literal);
+        });
         connect(m_projectSearch, &ProjectSearchWidget::resultActivated, this,
                 [this](const QString &path, int line, int column) {
             openFile(path);
@@ -2287,6 +2451,11 @@ void MainWindow::closeTab(int index)
 
 void MainWindow::closeTabIn(QTabWidget *tabs, int index)
 {
+    if (QWidget *docked = tabs->widget(index); docked && m_dockedInEditor.contains(docked)) {
+        tabs->removeTab(index);
+        restoreDockedView(docked);
+        return;
+    }
     auto *editor = editorAt(tabs, index);
     if (!confirmCloseEditor(editor)) return;
     tabs->removeTab(index);
@@ -2964,4 +3133,275 @@ void MainWindow::showLanguageMenu()
     menu.addSeparator();
     menu.addAction(tr("Manage Language Plugins…"), this, &MainWindow::managePlugins);
     popupAbove(menu, m_languageStatus);
+}
+
+QStringList MainWindow::projectSourceFiles(int budget) const
+{
+    QStringList files;
+    if (m_projectDirectory.isEmpty()) return files;
+    static const QStringList skipped{QStringLiteral(".git"), QStringLiteral("node_modules"),
+        QStringLiteral("build"), QStringLiteral("work"), QStringLiteral("out"),
+        QStringLiteral("dist"), QStringLiteral(".venv"), QStringLiteral("venv"),
+        QStringLiteral("__pycache__")};
+    QDirIterator iterator(m_projectDirectory, QDir::Files | QDir::NoSymLinks,
+                          QDirIterator::Subdirectories);
+    while (iterator.hasNext() && budget-- > 0) {
+        const QString path = iterator.next();
+        const QStringList parts = QDir(m_projectDirectory).relativeFilePath(path).split(QLatin1Char('/'));
+        bool skip = false;
+        for (int i = 0; i + 1 < parts.size(); ++i)
+            if (skipped.contains(parts.at(i), Qt::CaseInsensitive)) skip = true;
+        if (skip || m_languageManager->languageForFile(path).isEmpty()
+            || iterator.fileInfo().size() > 512 * 1024) continue;
+        files.push_back(path);
+    }
+    return files;
+}
+
+int MainWindow::applyReplaceToPath(const QString &path, const QRegularExpression &regex,
+                                   const QString &replacement, int onlyLine, bool literal)
+{
+    const QString wanted = normalizedPath(path);
+    for (QTabWidget *tabs : editorGroups())
+        for (int index = 0; index < tabs->count(); ++index) {
+            auto *editor = editorAt(tabs, index);
+            if (!editor || normalizedPath(editor->filePath()) != wanted) continue;
+            int count = 0;
+            const QString original = editor->toPlainText();
+            const QString updated = TextReplace::apply(original, regex, replacement, onlyLine, &count, literal);
+            if (count == 0 || updated == original) return 0;
+            // Replace through the undo stack, keeping the cursor line roughly where it was.
+            const int line = editor->textCursor().blockNumber();
+            QTextCursor edit(editor->document());
+            edit.beginEditBlock();
+            edit.select(QTextCursor::Document);
+            edit.insertText(updated);
+            edit.endEditBlock();
+            QTextCursor restored(editor->document()->findBlockByNumber(
+                qMin(line, editor->document()->blockCount() - 1)));
+            editor->setTextCursor(restored);
+            return count;
+        }
+    return TextReplace::replaceInFile(path, regex, replacement, onlyLine, literal);
+}
+
+void MainWindow::showSymbolPicker(bool wholeProject)
+{
+    struct Entry { QString path; int line; QString name; QString kind; };
+    QList<Entry> entries;
+    QString title = tr("Go to Symbol in File");
+    auto *editor = currentEditor();
+    if (!wholeProject) {
+        if (!editor || editor->filePath().isEmpty()) {
+            statusBar()->showMessage(tr("Open a saved source file to list its symbols"), 3000);
+            return;
+        }
+        for (const CodeSymbol &symbol : m_languageManager->documentSymbols(editor->filePath(),
+                                                                          editor->toPlainText()))
+            entries.push_back({editor->filePath(), symbol.line + 1, symbol.name, symbol.kind});
+    } else {
+        title = tr("Go to Symbol in Project");
+        if (m_projectDirectory.isEmpty()) {
+            statusBar()->showMessage(tr("Open a folder first"), 3000);
+            return;
+        }
+        QSet<QString> open;
+        for (QTabWidget *tabs : editorGroups())
+            for (int index = 0; index < tabs->count(); ++index)
+                if (auto *ed = editorAt(tabs, index); ed && !ed->filePath().isEmpty()) {
+                    open.insert(normalizedPath(ed->filePath()));
+                    for (const CodeSymbol &symbol : m_languageManager->documentSymbols(
+                             ed->filePath(), ed->toPlainText()))
+                        entries.push_back({ed->filePath(), symbol.line + 1, symbol.name, symbol.kind});
+                }
+        for (const QString &path : projectSourceFiles(4000)) {
+            if (open.contains(normalizedPath(path))) continue;
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) continue;
+            for (const CodeSymbol &symbol : m_languageManager->documentSymbols(
+                     path, QString::fromUtf8(file.readAll())))
+                entries.push_back({path, symbol.line + 1, symbol.name, symbol.kind});
+        }
+    }
+
+    QDialog dialog(this, Qt::Dialog | Qt::FramelessWindowHint);
+    dialog.setObjectName(QStringLiteral("commandPalette"));
+    dialog.setAttribute(Qt::WA_StyledBackground, true);
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(0, 0, 0, 6);
+    layout->setSpacing(0);
+    auto *input = new QLineEdit(&dialog);
+    input->setObjectName(QStringLiteral("symbolPickerInput"));
+    input->setPlaceholderText(title + QStringLiteral("…"));
+    auto *list = new QListWidget(&dialog);
+    list->setObjectName(QStringLiteral("symbolPickerList"));
+    list->setFrameShape(QFrame::NoFrame);
+    layout->addWidget(input);
+    layout->addWidget(list);
+    dialog.resize(qBound(420, width() / 2, 640), 380);
+    dialog.move(mapToGlobal(QPoint((width() - dialog.width()) / 2, 70)));
+    input->installEventFilter(new PaletteKeyFilter(list, &dialog));
+
+    const auto refill = [&](const QString &query) {
+        list->clear();
+        const QString needle = query.trimmed().toLower();
+        int shown = 0;
+        for (int index = 0; index < entries.size() && shown < 300; ++index) {
+            const Entry &entry = entries.at(index);
+            if (!needle.isEmpty() && !entry.name.toLower().contains(needle)) continue;
+            const QString where = wholeProject
+                ? QStringLiteral("  —  %1:%2").arg(QDir::toNativeSeparators(
+                      QDir(m_projectDirectory).relativeFilePath(entry.path))).arg(entry.line)
+                : QStringLiteral("  —  %1").arg(entry.line);
+            auto *item = new QListWidgetItem(
+                QStringLiteral("%1   [%2]%3").arg(entry.name, entry.kind, where), list);
+            item->setData(Qt::UserRole, index);
+            ++shown;
+        }
+        if (list->count() > 0) list->setCurrentRow(0);
+    };
+    refill({});
+    connect(input, &QLineEdit::textChanged, &dialog, refill);
+    connect(list, &QListWidget::itemActivated, &dialog, [&dialog](QListWidgetItem *) { dialog.accept(); });
+    connect(input, &QLineEdit::returnPressed, &dialog, [&dialog, list] {
+        if (list->currentItem()) dialog.accept();
+    });
+    input->setFocus();
+    if (dialog.exec() != QDialog::Accepted || !list->currentItem()) return;
+    const Entry &chosen = entries.at(list->currentItem()->data(Qt::UserRole).toInt());
+    revealExtensionLocation(chosen.path, chosen.line);
+}
+
+void MainWindow::renameSymbol()
+{
+    auto *editor = currentEditor();
+    if (!editor || editor->filePath().isEmpty()) return;
+    QTextCursor cursor = editor->textCursor();
+    cursor.select(QTextCursor::WordUnderCursor);
+    const QString oldName = cursor.selectedText();
+    static const QRegularExpression identifier(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
+    if (!identifier.match(oldName).hasMatch()) {
+        statusBar()->showMessage(tr("Place the cursor on an identifier to rename it"), 3000);
+        return;
+    }
+    bool accepted = false;
+    const QString newName = QInputDialog::getText(this, tr("Rename Symbol"),
+        tr("Rename “%1” to:").arg(oldName), QLineEdit::Normal, oldName, &accepted).trimmed();
+    if (!accepted || newName == oldName) return;
+    if (!identifier.match(newName).hasMatch()) {
+        QMessageBox::warning(this, tr("Rename Symbol"), tr("“%1” is not a valid identifier.").arg(newName));
+        return;
+    }
+    SearchOptions options;
+    options.text = oldName;
+    options.caseSensitive = true;
+    options.wholeWord = true;
+    const QRegularExpression regex = options.toRegex();
+
+    // Files to consider: the open documents plus (when a folder is open) the project's sources.
+    QStringList files;
+    QSet<QString> seen;
+    for (QTabWidget *tabs : editorGroups())
+        for (int index = 0; index < tabs->count(); ++index)
+            if (auto *ed = editorAt(tabs, index); ed && !ed->filePath().isEmpty()
+                && !seen.contains(normalizedPath(ed->filePath()))) {
+                seen.insert(normalizedPath(ed->filePath()));
+                files.push_back(ed->filePath());
+            }
+    for (const QString &path : projectSourceFiles(4000))
+        if (!seen.contains(normalizedPath(path))) {
+            seen.insert(normalizedPath(path));
+            files.push_back(path);
+        }
+
+    QStringList affected;
+    int occurrences = 0;
+    for (const QString &path : files) {
+        QString text;
+        bool isOpen = false;
+        for (QTabWidget *tabs : editorGroups())
+            for (int index = 0; index < tabs->count(); ++index)
+                if (auto *ed = editorAt(tabs, index);
+                    ed && normalizedPath(ed->filePath()) == normalizedPath(path)) {
+                    text = ed->toPlainText();
+                    isOpen = true;
+                }
+        if (!isOpen) {
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) continue;
+            const QByteArray bytes = file.readAll();
+            if (bytes.contains('\0')) continue;
+            text = QString::fromUtf8(bytes);
+        }
+        int count = 0;
+        (void)TextReplace::apply(text, regex, newName, -1, &count, true);
+        if (count > 0) { affected.push_back(path); occurrences += count; }
+    }
+    if (occurrences == 0) return;
+    if (QMessageBox::question(this, tr("Rename Symbol"),
+            tr("Rename “%1” to “%2” in %3 file(s) (%4 occurrence(s))?\n\nOpen files change in the "
+               "editor (undoable, not saved); other files are written to disk. Matches are whole-word "
+               "and case-sensitive, including in comments and strings.")
+                .arg(oldName, newName).arg(affected.size()).arg(occurrences),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+    int total = 0;
+    for (const QString &path : affected) {
+        const int replaced = applyReplaceToPath(path, regex, newName, -1, true);
+        if (replaced > 0) total += replaced;
+    }
+    statusBar()->showMessage(tr("Renamed %1 occurrence(s) of “%2”").arg(total).arg(oldName), 5000);
+}
+
+void MainWindow::updateBreadcrumbs()
+{
+    if (!m_breadcrumbBar) return;
+    auto *editor = currentEditor();
+    if (!editor || editor->filePath().isEmpty()) {
+        m_breadcrumbBar->setVisible(false);
+        return;
+    }
+    const int revision = editor->document()->revision();
+    if (m_breadcrumbEditor != editor || m_breadcrumbRevision != revision) {
+        if (m_breadcrumbEditor == editor && m_breadcrumbTimer->isActive()) {
+            // Keep the stale symbol list while the user is still typing.
+        } else {
+            m_breadcrumbSymbols = m_languageManager->documentSymbols(editor->filePath(),
+                                                                     editor->toPlainText());
+            m_breadcrumbEditor = editor;
+            m_breadcrumbRevision = revision;
+        }
+    }
+    QString relative = m_projectDirectory.isEmpty() ? QFileInfo(editor->filePath()).fileName()
+        : QDir(m_projectDirectory).relativeFilePath(editor->filePath());
+    if (relative.startsWith(QStringLiteral(".."))) relative = QFileInfo(editor->filePath()).fileName();
+    QStringList crumbs;
+    for (const QString &part : relative.split(QLatin1Char('/'), Qt::SkipEmptyParts))
+        crumbs.push_back(part.toHtmlEscaped());
+
+    const int cursorLine = editor->textCursor().blockNumber();
+    const auto indentOf = [](const QString &text) {
+        int n = 0;
+        while (n < text.size() && text.at(n).isSpace()) ++n;
+        return n;
+    };
+    const QString cursorText = editor->textCursor().block().text();
+    QList<CodeSymbol> chain;
+    for (const CodeSymbol &symbol : std::as_const(m_breadcrumbSymbols)) {
+        if (symbol.line > cursorLine) break;
+        while (chain.size() > symbol.depth) chain.removeLast();
+        chain.push_back(symbol);
+    }
+    for (int index = 0; index < chain.size(); ++index) {
+        const CodeSymbol &symbol = chain.at(index);
+        if (symbol.line == cursorLine || symbol.kind == QStringLiteral("namespace")) continue;
+        const QTextBlock block = editor->document()->findBlockByNumber(symbol.line);
+        const bool inside = !cursorText.trimmed().isEmpty()
+            && indentOf(cursorText) > indentOf(block.text());
+        if (!inside) { chain.erase(chain.begin() + index, chain.end()); break; }
+    }
+    for (const CodeSymbol &symbol : chain)
+        crumbs.push_back(QStringLiteral("<a href=\"line:%1\" style=\"text-decoration:none\">%2</a>")
+                             .arg(symbol.line + 1).arg(symbol.name.toHtmlEscaped()));
+    m_breadcrumbLabel->setText(crumbs.join(QStringLiteral("  ›  ")));
+    m_breadcrumbBar->setVisible(true);
 }

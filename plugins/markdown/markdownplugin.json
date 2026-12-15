@@ -1,0 +1,7 @@
+{
+    "name": "Markdown Language Support",
+    "version": "1.0.0",
+    "language": "Markdown",
+    "description": "Markdown highlighting, a heading outline, and fenced code blocks. Pair with the Markdown Preview extension.",
+    "extensions": ["md", "markdown", "mdown", "mkd"]
+}

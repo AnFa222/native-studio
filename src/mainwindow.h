@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QMainWindow>
+#include <QRegularExpression>
+#include <QPointer>
 #include <QStringList>
 #include <QVariant>
 
@@ -96,6 +98,12 @@ private slots:
     void showCommandPalette();
     void resetLayout();
     void goToDefinition(const QString &word);
+    void showSymbolPicker(bool wholeProject);
+    void renameSymbol();
+    void updateBreadcrumbs();
+    int applyReplaceToPath(const QString &path, const QRegularExpression &regex,
+                           const QString &replacement, int onlyLine, bool literal);
+    [[nodiscard]] QStringList projectSourceFiles(int budget) const;
     void showIndentationMenu();
     void showEncodingMenu();
     void showLineEndingMenu();
@@ -160,6 +168,9 @@ private:
     [[nodiscard]] QDockWidget *dockAt(const QPoint &position, QDockWidget *exclude) const;
     [[nodiscard]] QRect dockDropGeometry(const QPoint &position) const;
     bool placeDockWidget(QDockWidget *dock, const QPoint &position);
+    void moveDockToEditor(QDockWidget *dock);
+    bool restoreDockedView(QWidget *widget);
+    QHash<QWidget *, QPointer<QDockWidget>> m_dockedInEditor;
     TerminalWidget *createTerminal(const QString &title, const QString &program = {},
                                    const QStringList &arguments = {});
     void updateTerminalCloseButtons();
@@ -184,6 +195,12 @@ private:
     QTreeWidget *m_problemsTree = nullptr;
     QDockWidget *m_outlineDock = nullptr;
     QTreeWidget *m_outlineTree = nullptr;
+    QWidget *m_breadcrumbBar = nullptr;
+    QLabel *m_breadcrumbLabel = nullptr;
+    QTimer *m_breadcrumbTimer = nullptr;
+    QPointer<CodeEditor> m_breadcrumbEditor;
+    int m_breadcrumbRevision = -1;
+    QList<CodeSymbol> m_breadcrumbSymbols;
     QDockWidget *m_searchDock = nullptr;
     QWidget *m_dockDropOverlay = nullptr;
     QDockWidget *m_draggedDock = nullptr;

@@ -1,0 +1,7 @@
+{
+    "name": "HTML Language Support",
+    "version": "1.0.0",
+    "language": "HTML",
+    "description": "HTML highlighting, unclosed/mismatched tag warnings, tag completion, and an id/heading outline.",
+    "extensions": ["html", "htm", "xhtml", "svg", "xml"]
+}

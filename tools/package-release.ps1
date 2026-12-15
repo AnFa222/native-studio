@@ -24,9 +24,28 @@ $platform = if ($IsLinux) { "linux" } elseif ($IsMacOS) { "macos" } else { "wind
 $ext = @{ windows = ".dll"; linux = ".so"; macos = ".dylib" }[$platform]
 
 function Get-Hash($path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLower() }
+# Windows PowerShell 5.1 has no ConvertFrom-Json -AsHashtable, so convert by hand.
+function ConvertTo-PlainData($value) {
+    if ($value -is [System.Management.Automation.PSCustomObject]) {
+        $table = @{}
+        foreach ($property in $value.PSObject.Properties) { $table[$property.Name] = ConvertTo-PlainData $property.Value }
+        return $table
+    }
+    if ($value -is [System.Array]) { return @($value | ForEach-Object { ConvertTo-PlainData $_ }) }
+    return $value
+}
 function Read-Index($path, $key) {
-    if (Test-Path $path) { return Get-Content $path -Raw | ConvertFrom-Json -AsHashtable }
+    if (Test-Path $path) {
+        $index = ConvertTo-PlainData (Get-Content $path -Raw | ConvertFrom-Json)
+        $index[$key] = @($index[$key])
+        return $index
+    }
     return @{ schemaVersion = 2; $key = @() }
+}
+# Qt's JSON parser rejects a UTF-8 byte-order mark, so write without one.
+function Write-Json($path, $data) {
+    $text = $data | ConvertTo-Json -Depth 8
+    [System.IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding $false))
 }
 function Merge-Entry($index, $key, $entry) {
     $list = @($index[$key] | Where-Object { $_.id -ne $entry.id })
@@ -57,7 +76,7 @@ foreach ($json in Get-ChildItem (Join-Path $root "plugins") -Recurse -Filter "*p
         binaries = @{ $platform = @{ file = $file; sha256 = (Get-Hash $binary) } }
     }
 }
-$pluginIndex | ConvertTo-Json -Depth 8 | Set-Content $pluginIndexPath -Encoding utf8
+Write-Json $pluginIndexPath $pluginIndex
 
 # ---- extensions ------------------------------------------------------------------------
 $extOut = Join-Path (Join-Path $root $OutDir) "extensions-v$Version"
@@ -79,5 +98,5 @@ foreach ($manifestFile in Get-ChildItem (Join-Path $root "extensions") -Recurse 
         binaries = @{ $platform = @{ file = $binaryName; sha256 = (Get-Hash $binary.FullName) } }
     }
 }
-$extIndex | ConvertTo-Json -Depth 8 | Set-Content $extIndexPath -Encoding utf8
+Write-Json $extIndexPath $extIndex
 Write-Host "Wrote $pluginOut and $extOut"

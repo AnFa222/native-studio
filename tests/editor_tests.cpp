@@ -5,6 +5,10 @@
 #include "languagemanager.h"
 #include "keybindingsdialog.h"
 #include "mainwindow.h"
+#include "extension_api.h"
+#include "gdbmi.h"
+#include "textreplace.h"
+#include "projectsearchwidget.h"
 #include "pluginmanagerdialog.h"
 #include "projectexplorer.h"
 #include "releasecatalog.h"
@@ -26,7 +30,12 @@
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTabWidget>
+#include <QSyntaxHighlighter>
 #include <QTemporaryDir>
+#include <QPair>
+#include <QStandardPaths>
+#include <QTextBrowser>
+#include <QLibrary>
 #include <QSignalSpy>
 #include <QStatusBar>
 #include <QLineEdit>
@@ -155,6 +164,16 @@ private slots:
     void resetLayoutRestoresDefaultDocks();
     void statusBarShowsClickableFileFormat();
     void releaseCatalogSelectsStreamsAndVerifiesChecksums();
+    void editorFoldsRegions();
+    void editorLineOperations();
+    void textReplaceHonoursOptions();
+    void projectSearchGroupsByFile();
+    void breadcrumbsShowPathAndSymbols();
+    void webLanguagePluginsProvideSupport();
+    void markdownPreviewExtensionRendersActiveDocument();
+    void gdbMiParserDecodesRecords();
+    void dockCanOpenAsLargeEditorTab();
+    void cppDebuggerDrivesGdbEndToEnd();
     void codeTidyFormatsDocumentAndSave();
     void extensionManagerShowsManifestControls();
     void extensionStoreHasMarketplaceControls();
@@ -1879,6 +1898,8 @@ void EditorTests::statusBarShowsClickableFileFormat()
 
 void EditorTests::releaseCatalogSelectsStreamsAndVerifiesChecksums()
 {
+    QCOMPARE(ReleaseCatalog::withoutBom(QByteArray("\xEF\xBB\xBF{}")), QByteArray("{}"));
+    QCOMPARE(ReleaseCatalog::withoutBom(QByteArray("{}")), QByteArray("{}"));
     const auto release = [](const QString &tag, bool prerelease, const QString &asset) {
         return QJsonObject{{QStringLiteral("tag_name"), tag},
                            {QStringLiteral("prerelease"), prerelease},
@@ -1918,6 +1939,581 @@ void EditorTests::releaseCatalogSelectsStreamsAndVerifiesChecksums()
     QVERIFY(!ReleaseCatalog::platformAsset(binaries(QStringLiteral("lang.dll"), {}), plugins).isValid());
     QVERIFY(!ReleaseCatalog::platformAsset(binaries(QStringLiteral("../lang.dll"), good), plugins).isValid());
     QVERIFY(!ReleaseCatalog::platformAsset(binaries(QStringLiteral("missing.dll"), good), plugins).isValid());
+}
+
+void EditorTests::editorFoldsRegions()
+{
+    CodeEditor editor;
+    editor.setPlainText(QStringLiteral(
+        "def outer():\n    a = 1\n    def inner():\n        b = 2\n        c = 3\n    return a\nafter = 1\n"));
+    const auto visible = [&editor](int line) {
+        return editor.document()->findBlockByNumber(line - 1).isVisible();
+    };
+    editor.toggleFoldAtLine(3);                       // fold inner()
+    QVERIFY(editor.isFolded(3));
+    QVERIFY(!visible(4) && !visible(5) && visible(6));
+    editor.toggleFoldAtLine(1);                       // fold outer() around it
+    QVERIFY(!visible(2) && !visible(6) && visible(7));
+    editor.toggleFoldAtLine(1);                       // unfold outer(): inner() stays folded
+    QVERIFY(visible(2) && visible(6) && !visible(4));
+    editor.unfoldAll();
+    QVERIFY(visible(4) && !editor.isFolded(3));
+    editor.foldAll();
+    QVERIFY(editor.isFolded(1) && !visible(2) && visible(7));
+
+    // Editing inside a folded region expands it again.
+    QTextCursor edit(editor.document()->findBlockByNumber(1));
+    edit.insertText(QStringLiteral("x"));
+    QVERIFY(!editor.isFolded(1));
+    QVERIFY(visible(2));
+}
+
+void EditorTests::editorLineOperations()
+{
+    CodeEditor editor;
+    editor.setCommentSyntaxProvider([] { return CommentSyntax{QStringLiteral("//"), {}, {}}; });
+    editor.setPlainText(QStringLiteral("one\ntwo\nthree\nfour"));
+    const auto lines = [&editor] { return editor.toPlainText().split(QLatin1Char('\n')); };
+    const auto cursorOn = [&editor](int line) {
+        editor.setTextCursor(QTextCursor(editor.document()->findBlockByNumber(line - 1)));
+    };
+
+    cursorOn(2);
+    editor.moveLines(-1);
+    QCOMPARE(lines(), (QStringList{"two", "one", "three", "four"}));
+    QCOMPARE(editor.textCursor().blockNumber(), 0);
+    editor.moveLines(1);
+    QCOMPARE(lines(), (QStringList{"one", "two", "three", "four"}));
+    cursorOn(4);
+    editor.moveLines(1);                               // already last: no change
+    QCOMPARE(lines(), (QStringList{"one", "two", "three", "four"}));
+
+    cursorOn(1);
+    editor.duplicateLines();
+    QCOMPARE(lines(), (QStringList{"one", "one", "two", "three", "four"}));
+    cursorOn(1);
+    editor.deleteLines();
+    QCOMPARE(lines(), (QStringList{"one", "two", "three", "four"}));
+    cursorOn(4);
+    editor.deleteLines();
+    QCOMPARE(lines(), (QStringList{"one", "two", "three"}));
+
+    // Comment / uncomment a multi-line selection.
+    QTextCursor selection(editor.document());
+    selection.setPosition(0);
+    selection.setPosition(editor.toPlainText().size() - 2, QTextCursor::KeepAnchor);
+    editor.setTextCursor(selection);
+    editor.toggleComment();
+    QCOMPARE(lines(), (QStringList{"// one", "// two", "// three"}));
+    editor.toggleComment();
+    QCOMPARE(lines(), (QStringList{"one", "two", "three"}));
+
+    // Tab indents a multi-line selection, Shift+Tab outdents it.
+    editor.setIndentation(true, 4);
+    selection.setPosition(0);
+    selection.setPosition(editor.toPlainText().size(), QTextCursor::KeepAnchor);
+    editor.setTextCursor(selection);
+    editor.indentSelection();
+    QCOMPARE(lines(), (QStringList{"    one", "    two", "    three"}));
+    editor.outdentSelection();
+    QCOMPARE(lines(), (QStringList{"one", "two", "three"}));
+}
+
+void EditorTests::textReplaceHonoursOptions()
+{
+    SearchOptions options;
+    options.text = QStringLiteral("count");
+    int n = 0;
+    // Whole word + case sensitive.
+    options.wholeWord = true;
+    options.caseSensitive = true;
+    QCOMPARE(TextReplace::apply(QStringLiteral("count counter Count count_x count"),
+                                options.toRegex(), QStringLiteral("total"), -1, &n),
+             QStringLiteral("total counter Count count_x total"));
+    QCOMPARE(n, 2);
+    // Case-insensitive plain text treats regex characters literally.
+    SearchOptions literal;
+    literal.text = QStringLiteral("a.b");
+    QCOMPARE(TextReplace::apply(QStringLiteral("a.b axb A.B"), literal.toRegex(),
+                                QStringLiteral("x\\1"), -1, &n, true),
+             QStringLiteral("x\\1 axb x\\1"));
+    QCOMPARE(n, 2);
+    // Regex with capture groups, limited to one line.
+    SearchOptions regex;
+    regex.text = QStringLiteral("(\\w+)=(\\d+)");
+    regex.regex = true;
+    QCOMPARE(TextReplace::apply(QStringLiteral("a=1\nb=2\nc=3"), regex.toRegex(),
+                                QStringLiteral("\\2=\\1"), 1, &n),
+             QStringLiteral("a=1\n2=b\nc=3"));
+    QCOMPARE(n, 1);
+    QString error;
+    SearchOptions broken;
+    broken.text = QStringLiteral("(");
+    broken.regex = true;
+    QVERIFY(!broken.toRegex(&error).isValid());
+    QVERIFY(!error.isEmpty());
+
+    // Files keep their BOM and CRLF line endings.
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("f.txt"));
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("\xEF\xBB\xBFone two\r\ntwo three\r\n");
+    }
+    SearchOptions two;
+    two.text = QStringLiteral("two");
+    QCOMPARE(TextReplace::replaceInFile(path, two.toRegex(), QStringLiteral("2"), -1), 2);
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), QByteArray("\xEF\xBB\xBFone 2\r\n2 three\r\n"));
+}
+
+void EditorTests::projectSearchGroupsByFile()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto write = [&directory](const QString &name, const QByteArray &bytes) {
+        QFile file(directory.filePath(name));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(bytes);
+    };
+    write(QStringLiteral("a.txt"), "alpha beta\nBeta again\n");
+    write(QStringLiteral("b.txt"), "nothing\nbeta\n");
+    ProjectSearchWidget widget;
+    widget.setRootPath(directory.path());
+    auto *text = widget.findChild<QLineEdit *>(QStringLiteral("projectSearchText"));
+    auto *results = widget.findChild<QTreeWidget *>(QStringLiteral("projectSearchResults"));
+    auto *summary = widget.findChild<QLabel *>(QStringLiteral("projectSearchSummary"));
+    QVERIFY(text && results && summary);
+    const auto search = [&](const QString &query) {
+        text->setText(query);
+        emit text->returnPressed();
+        QTRY_VERIFY_WITH_TIMEOUT(summary->text() != QStringLiteral("Searching…"), 3000);
+    };
+    search(QStringLiteral("beta"));
+    QCOMPARE(results->topLevelItemCount(), 2);                       // grouped by file
+    QCOMPARE(results->topLevelItem(0)->childCount() + results->topLevelItem(1)->childCount(), 3);
+    widget.findChild<QToolButton *>(QStringLiteral("searchMatchCase"))->setChecked(true);
+    QTRY_VERIFY_WITH_TIMEOUT(summary->text() != QStringLiteral("Searching…"), 3000);
+    QCOMPARE(results->topLevelItem(0)->childCount() + results->topLevelItem(1)->childCount(), 2);
+    widget.findChild<QToolButton *>(QStringLiteral("searchRegex"))->setChecked(true);
+    search(QStringLiteral("("));
+    QVERIFY(summary->text().contains(QStringLiteral("Invalid")));
+    QCOMPARE(results->topLevelItemCount(), 0);
+}
+
+void EditorTests::breadcrumbsShowPathAndSymbols()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("crumbs.py"));
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("class Greeter:\n    def hello(self):\n        return 1\n\nx = 2\n");
+    }
+    MainWindow window;
+    window.loadServicesNow();
+    window.openFile(path);
+    auto *editor = qobject_cast<CodeEditor *>(window.editorTabs()->currentWidget());
+    auto *label = window.findChild<QLabel *>(QStringLiteral("breadcrumbLabel"));
+    QVERIFY(editor && label);
+    editor->setTextCursor(QTextCursor(editor->document()->findBlockByNumber(2)));
+    QVERIFY(label->text().contains(QStringLiteral("crumbs.py")));
+    QVERIFY(label->text().contains(QStringLiteral("Greeter")));
+    QVERIFY(label->text().contains(QStringLiteral("hello")));
+    editor->setTextCursor(QTextCursor(editor->document()->findBlockByNumber(4)));   // x = 2, outside
+    QVERIFY(!label->text().contains(QStringLiteral("hello")));
+    QVERIFY(!label->text().contains(QStringLiteral("Greeter")));
+}
+
+void EditorTests::webLanguagePluginsProvideSupport()
+{
+    LanguageManager manager;
+    manager.loadDefaultPlugins();
+    for (const char *file : {"a.json", "a.html", "a.css", "a.js", "a.md"})
+        QVERIFY2(!manager.languageForFile(QString::fromLatin1(file)).isEmpty(), file);
+    QCOMPARE(manager.languageForFile(QStringLiteral("x.JSON")), QStringLiteral("JSON"));
+    QCOMPARE(manager.languageForFile(QStringLiteral("x.md")), QStringLiteral("Markdown"));
+
+    // JSON: syntax errors are located, comments are tolerated, keys are listed.
+    QVERIFY(manager.diagnostics(QStringLiteral("a.json"), QStringLiteral("{\"a\": 1, // note\n \"b\": [1, 2]}")).isEmpty());
+    const auto bad = manager.diagnostics(QStringLiteral("a.json"), QStringLiteral("{\n  \"a\": 1,\n  \"b\": ]\n}"));
+    QCOMPARE(bad.size(), 1);
+    QCOMPARE(bad.first().line, 2);
+    const auto keys = manager.documentSymbols(QStringLiteral("a.json"),
+        QStringLiteral("{\n  \"name\": \"x\",\n  \"deps\": {\n    \"a\": 1\n  }\n}"));
+    QStringList keyNames;
+    for (const auto &key : keys) keyNames << key.name;
+    QVERIFY2(keyNames.contains(QStringLiteral("name")) && keyNames.contains(QStringLiteral("deps")),
+             qPrintable(keyNames.join(QLatin1Char(','))));
+
+    // JavaScript: functions, classes and methods; unbalanced brackets are flagged.
+    const auto jsSymbols = manager.documentSymbols(QStringLiteral("a.js"), QStringLiteral(
+        "function top() {}\nconst arrow = (x) => x;\nclass Widget {\n  render() {\n    if (1) {}\n  }\n}\n"));
+    QStringList js;
+    for (const auto &symbol : jsSymbols) js << symbol.kind + QLatin1Char(':') + symbol.name;
+    QVERIFY2(js == (QStringList{"function:top", "function:arrow", "class:Widget", "method:render"}),
+             qPrintable(js.join(QLatin1Char(','))));
+    QVERIFY(manager.diagnostics(QStringLiteral("a.js"), QStringLiteral("const s = \"}\"; // (\nf(1);\n")).isEmpty());
+    QCOMPARE(manager.diagnostics(QStringLiteral("a.js"), QStringLiteral("function f() {\n  g(1;\n}\n")).size(), 2);
+    QCOMPARE(manager.indentationDeltaAfterLine(QStringLiteral("a.js"), QStringLiteral("if (x) {")), 1);
+    QCOMPARE(manager.commentSyntax(QStringLiteral("a.js")).line, QStringLiteral("//"));
+
+    // CSS: rule outline and brace balance.
+    const auto css = manager.documentSymbols(QStringLiteral("a.css"),
+        QStringLiteral(".card { color: red; }\n@media (max-width: 600px) {\n  .card { margin: 0; }\n}\n"));
+    QCOMPARE(css.size(), 3);
+    QCOMPARE(css.at(2).depth, 1);
+    QVERIFY(!manager.diagnostics(QStringLiteral("a.css"), QStringLiteral(".a { color: red;\n")).isEmpty());
+    QVERIFY(manager.commentSyntax(QStringLiteral("a.css")).line.isEmpty());
+    QCOMPARE(manager.commentSyntax(QStringLiteral("a.css")).blockStart, QStringLiteral("/*"));
+
+    // HTML: heading/id outline, unclosed tags, void elements are fine.
+    const auto html = manager.documentSymbols(QStringLiteral("a.html"),
+        QStringLiteral("<body>\n  <h1>Title</h1>\n  <div id=\"app\">\n    <h2>Sub</h2>\n  </div>\n</body>\n"));
+    QStringList htmlNames;
+    for (const auto &symbol : html) htmlNames << symbol.name;
+    QCOMPARE(htmlNames, (QStringList{"Title", "#app", "Sub"}));
+    QVERIFY(manager.diagnostics(QStringLiteral("a.html"),
+        QStringLiteral("<div><img src=\"x\"><br><p>hi</p></div>")).isEmpty());
+    const auto unclosed = manager.diagnostics(QStringLiteral("a.html"), QStringLiteral("<div><span>x</div>"));
+    QCOMPARE(unclosed.size(), 1);
+    QVERIFY(unclosed.first().message.contains(QStringLiteral("span")));
+    QCOMPARE(manager.indentationDeltaAfterLine(QStringLiteral("a.html"), QStringLiteral("<ul class=\"x\">")), 1);
+    QCOMPARE(manager.indentationDeltaAfterLine(QStringLiteral("a.html"), QStringLiteral("<br>")), 0);
+
+    // Markdown: headings (skipping fenced code) with nesting depth.
+    const auto md = manager.documentSymbols(QStringLiteral("a.md"),
+        QStringLiteral("# Top\n```\n# not a heading\n```\n## Child\n"));
+    QCOMPARE(md.size(), 2);
+    QCOMPARE(md.at(1).depth, 1);
+    QCOMPARE(manager.commentSyntax(QStringLiteral("a.md")).blockStart, QStringLiteral("<!--"));
+
+    // Highlighters attach and survive multiline state (block comment / template literal / fence).
+    QTextDocument document;
+    document.setPlainText(QStringLiteral("/* a\nb */ let x = `t\nu`;"));
+    auto *highlighter = manager.createHighlighter(QStringLiteral("a.js"), &document);
+    QVERIFY(highlighter != nullptr);
+    highlighter->rehighlight();
+    QCOMPARE(document.findBlockByNumber(0).userState(), 1);
+    QCOMPARE(document.findBlockByNumber(1).userState(), 2);
+    QCOMPARE(document.findBlockByNumber(2).userState(), 0);
+}
+
+namespace {
+struct FakeHost
+{
+    QString path;
+    QString text;
+    NsViewSpec registeredView{};
+    QByteArray viewId;
+    QByteArray commandId;
+    int shown = 0;
+};
+FakeHost *fakeHost = nullptr;
+
+size_t fakeString(const QString &value, char *buffer, size_t capacity)
+{
+    const QByteArray bytes = value.toUtf8();
+    if (buffer && capacity >= size_t(bytes.size())) memcpy(buffer, bytes.constData(), size_t(bytes.size()));
+    return size_t(bytes.size());
+}
+}
+
+void EditorTests::markdownPreviewExtensionRendersActiveDocument()
+{
+    QLibrary library(QStringLiteral(QT_TESTCASE_BUILDDIR "/extensions/store/native_markdown_preview"));
+    QVERIFY2(library.load(), qPrintable(library.errorString()));
+    const auto entry = reinterpret_cast<NsExtensionEntryFunction>(library.resolve("ns_extension_entry"));
+    QVERIFY(entry != nullptr);
+    const NsExtensionDescriptor *descriptor = entry();
+    QCOMPARE(QString::fromUtf8(descriptor->id.data, qsizetype(descriptor->id.size)),
+             QStringLiteral("dev.nativestudio.markdown_preview"));
+
+    FakeHost host;
+    host.path = QStringLiteral("C:/proj/readme.md");
+    host.text = QStringLiteral("# Heading\n\nSome **bold** text\n\n- [x] done\n");
+    fakeHost = &host;
+    NsHostApi api{};
+    api.struct_size = sizeof(NsHostApi);
+    api.abi_version = NS_EXTENSION_ABI_VERSION;
+    api.register_command = [](void *, NsExtensionHandle, const NsCommandSpec *command) -> int32_t {
+        fakeHost->commandId = QByteArray(command->id.data, qsizetype(command->id.size));
+        return 1;
+    };
+    api.register_view = [](void *, NsExtensionHandle, const NsViewSpec *view) -> int32_t {
+        fakeHost->registeredView = *view;
+        fakeHost->viewId = QByteArray(view->id.data, qsizetype(view->id.size));
+        return 1;
+    };
+    api.show_view = [](void *, NsStringView) -> int32_t { ++fakeHost->shown; return 1; };
+    api.show_message = [](void *, NsStringView, uint32_t) {};
+    api.get_active_document_text = [](void *, char *buffer, size_t capacity) -> size_t {
+        return fakeString(fakeHost->text, buffer, capacity);
+    };
+    api.get_active_document_path = [](void *, char *buffer, size_t capacity) -> size_t {
+        return fakeString(fakeHost->path, buffer, capacity);
+    };
+    QCOMPARE(descriptor->activate(descriptor->extension_context, &api, nullptr), 0);
+    QCOMPARE(host.viewId, QByteArray("markdown.preview"));
+    QCOMPARE(host.commandId, QByteArray("dev.nativestudio.markdown_preview.open"));
+
+    QWidget parent;
+    parent.show();
+    auto *created = static_cast<QWidget *>(host.registeredView.create(
+        host.registeredView.user_data, &parent, NsStringView{}));
+    QVERIFY(created != nullptr);
+    auto *browser = created->findChild<QTextBrowser *>(QStringLiteral("markdownPreviewBrowser"));
+    QVERIFY(browser != nullptr);
+    QVERIFY(browser->toPlainText().contains(QStringLiteral("Heading")));
+    QVERIFY(browser->toPlainText().contains(QStringLiteral("bold")));
+    QVERIFY(!browser->toPlainText().contains(QStringLiteral("**")));
+
+    // Non-Markdown files leave the last preview alone.
+    host.path = QStringLiteral("C:/proj/main.cpp");
+    host.text = QStringLiteral("int main() {}");
+    created->show();
+    QTest::qWait(500);
+    QVERIFY(browser->toPlainText().contains(QStringLiteral("Heading")));
+    // Edits to a Markdown file are picked up by the timer.
+    host.path = QStringLiteral("C:/proj/readme.md");
+    host.text = QStringLiteral("# Renamed\n");
+    QTRY_VERIFY_WITH_TIMEOUT(browser->toPlainText().contains(QStringLiteral("Renamed")), 2000);
+    QVERIFY(!browser->toPlainText().contains(QStringLiteral("Heading")));
+
+    delete created;
+    descriptor->deactivate(descriptor->extension_context);
+    fakeHost = nullptr;
+}
+
+void EditorTests::gdbMiParserDecodesRecords()
+{
+    using Kind = GdbMi::Record::Kind;
+    auto record = GdbMi::parseLine(QStringLiteral(
+        "12*stopped,reason=\"breakpoint-hit\",frame={addr=\"0x1\",func=\"square\",args=[{name=\"v\",value=\"7\"}],"
+        "file=\"a.cpp\",fullname=\"C:/p/a.cpp\",line=\"3\"},thread-id=\"1\""));
+    QCOMPARE(record.kind, Kind::Exec);
+    QCOMPARE(record.token, 12);
+    QCOMPARE(record.klass, QStringLiteral("stopped"));
+    QCOMPARE(GdbMi::lookup(record.results, QStringLiteral("frame.func")).toString(), QStringLiteral("square"));
+    QCOMPARE(GdbMi::lookup(record.results, QStringLiteral("frame.line")).toInt(), 3);
+    const QVariantList args = GdbMi::lookup(record.results, QStringLiteral("frame.args")).toList();
+    QCOMPARE(args.size(), 1);
+    QCOMPARE(args.first().toMap().value(QStringLiteral("name")).toString(), QStringLiteral("v"));
+
+    // Lists of repeated results become a list of single-entry maps.
+    record = GdbMi::parseLine(QStringLiteral(
+        "3^done,stack=[frame={level=\"0\",func=\"f\"},frame={level=\"1\",func=\"main\"}]"));
+    QCOMPARE(record.kind, Kind::Result);
+    const QVariantList frames = record.results.value(QStringLiteral("stack")).toList();
+    QCOMPARE(frames.size(), 2);
+    QCOMPARE(frames.at(1).toMap().value(QStringLiteral("frame")).toMap().value(QStringLiteral("func")).toString(),
+             QStringLiteral("main"));
+
+    record = GdbMi::parseLine(QStringLiteral("7^error,msg=\"No symbol \\\"zz\\\" in current context.\""));
+    QCOMPARE(record.klass, QStringLiteral("error"));
+    QCOMPARE(record.results.value(QStringLiteral("msg")).toString(),
+             QStringLiteral("No symbol \"zz\" in current context."));
+
+    // Streams decode escapes, including octal UTF-8 bytes.
+    record = GdbMi::parseLine(QStringLiteral("@\"caf\\303\\251\\n\""));
+    QCOMPARE(record.kind, Kind::Target);
+    QCOMPARE(record.text, QStringLiteral("caf\u00e9\n"));
+    QCOMPARE(GdbMi::parseLine(QStringLiteral("~\"hello\\n\"")).kind, Kind::Console);
+    QCOMPARE(GdbMi::parseLine(QStringLiteral("(gdb) ")).kind, Kind::Prompt);
+
+    // Program output that merely starts with digits is not mistaken for a record.
+    record = GdbMi::parseLine(QStringLiteral("49"));
+    QCOMPARE(record.kind, Kind::Other);
+    QCOMPARE(record.text, QStringLiteral("49"));
+    record = GdbMi::parseLine(QStringLiteral("3 apples"));
+    QCOMPARE(record.kind, Kind::Other);
+    QCOMPARE(record.token, -1);
+}
+
+namespace {
+struct DebugHost
+{
+    QString path;
+    QList<int> breakpoints;
+    QList<QPair<QString, int>> executionLines;
+    NsViewSpec view{};
+    NsEventCallback breakpointCallback = nullptr;
+    void *breakpointUserData = nullptr;
+};
+DebugHost *debugHost = nullptr;
+}
+
+void EditorTests::cppDebuggerDrivesGdbEndToEnd()
+{
+    const QStringList searchDirectories{QStringLiteral("C:/msys64/ucrt64/bin"), QStringLiteral("C:/msys64/mingw64/bin")};
+    const auto find = [&](const QString &name) {
+        QString found = QStandardPaths::findExecutable(name);
+        for (const QString &directory : searchDirectories)
+            if (found.isEmpty() && QFileInfo::exists(directory + QLatin1Char('/') + name + QStringLiteral(".exe")))
+                found = directory + QLatin1Char('/') + name + QStringLiteral(".exe");
+        return found;
+    };
+    if (find(QStringLiteral("g++")).isEmpty() || find(QStringLiteral("gdb")).isEmpty())
+        QSKIP("g++ and gdb are required for this test");
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString source = directory.filePath(QStringLiteral("dbg target.cpp"));   // a space in the path on purpose
+    {
+        QFile file(source);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("#include <cstdio>\n"            // 1
+                   "int square(int v) {\n"           // 2
+                   "    int result = v * v;\n"       // 3
+                   "    return result;\n"            // 4
+                   "}\n"                             // 5
+                   "int main() {\n"                  // 6
+                   "    int x = 7;\n"                // 7
+                   "    int y = square(x);\n"        // 8
+                   "    std::printf(\"%d\\n\", y);\n"// 9
+                   "    return 0;\n"                 // 10
+                   "}\n");
+    }
+
+    QLibrary library(QStringLiteral(QT_TESTCASE_BUILDDIR "/extensions/store/native_cpp_debugger"));
+    QVERIFY2(library.load(), qPrintable(library.errorString()));
+    const auto entry = reinterpret_cast<NsExtensionEntryFunction>(library.resolve("ns_extension_entry"));
+    QVERIFY(entry != nullptr);
+    const NsExtensionDescriptor *descriptor = entry();
+
+    DebugHost host;
+    host.path = QDir::fromNativeSeparators(source);
+    host.breakpoints = {3};
+    debugHost = &host;
+    NsHostApi api{};
+    api.struct_size = sizeof(NsHostApi);
+    api.abi_version = NS_EXTENSION_ABI_VERSION;
+    api.register_command = [](void *, NsExtensionHandle, const NsCommandSpec *) -> int32_t { return 1; };
+    api.register_view = [](void *, NsExtensionHandle, const NsViewSpec *view) -> int32_t {
+        debugHost->view = *view;
+        return 1;
+    };
+    api.register_settings_page = [](void *, NsExtensionHandle, const NsSettingsPageSpec *) -> int32_t { return 1; };
+    api.get_extension_setting = [](void *, NsExtensionHandle, NsStringView, char *, size_t) -> size_t { return 0; };
+    api.register_event_listener = [](void *, NsExtensionHandle, uint32_t type, NsEventCallback callback,
+                                     void *userData) -> int32_t {
+        if (type == NS_EVENT_BREAKPOINTS_CHANGED) {
+            debugHost->breakpointCallback = callback;
+            debugHost->breakpointUserData = userData;
+        }
+        return 1;
+    };
+    api.show_view = [](void *, NsStringView) -> int32_t { return 1; };
+    api.show_message = [](void *, NsStringView, uint32_t) {};
+    api.reveal_file_line = [](void *, NsStringView, uint32_t) -> int32_t { return 1; };
+    api.get_active_document_path = [](void *, char *buffer, size_t capacity) -> size_t {
+        return fakeString(debugHost->path, buffer, capacity);
+    };
+    api.get_breakpoints = [](void *, NsStringView, uint32_t *lines, size_t capacity) -> size_t {
+        const size_t count = size_t(debugHost->breakpoints.size());
+        for (size_t index = 0; lines && index < qMin(count, capacity); ++index)
+            lines[index] = uint32_t(debugHost->breakpoints.at(qsizetype(index)));
+        return count;
+    };
+    api.set_breakpoint = [](void *, NsStringView, uint32_t, uint32_t) -> int32_t { return 1; };
+    api.set_execution_line = [](void *, NsStringView path, uint32_t line) -> int32_t {
+        debugHost->executionLines.push_back({QString::fromUtf8(path.data, qsizetype(path.size)), int(line)});
+        return 1;
+    };
+    QCOMPARE(descriptor->activate(descriptor->extension_context, &api, nullptr), 0);
+    QVERIFY(host.breakpointCallback != nullptr);
+
+    QWidget parent;
+    parent.show();
+    auto *view = static_cast<QWidget *>(host.view.create(host.view.user_data, &parent, NsStringView{}));
+    QVERIFY(view != nullptr);
+    const auto button = [view](const char *name) {
+        return view->findChild<QToolButton *>(QString::fromLatin1(name));
+    };
+    auto *status = view->findChild<QLabel *>(QStringLiteral("cppDebuggerStatus"));
+    auto *variables = view->findChild<QTreeWidget *>(QStringLiteral("cppDebuggerVariables"));
+    auto *stack = view->findChild<QTreeWidget *>(QStringLiteral("cppDebuggerStack"));
+    auto *output = view->findChild<QPlainTextEdit *>(QStringLiteral("cppDebuggerOutput"));
+    QVERIFY(status && variables && stack && output && button("cppDebuggerStart"));
+    QVERIFY(button("cppDebuggerStart")->isEnabled());
+    QVERIFY(!button("cppDebuggerContinue")->isEnabled());
+
+    const auto lastLine = [&host] { return host.executionLines.isEmpty() ? 0 : host.executionLines.last().second; };
+    const auto variableValue = [variables](const QString &name) {
+        for (int row = 0; row < variables->topLevelItemCount(); ++row)
+            if (variables->topLevelItem(row)->text(0) == name) return variables->topLevelItem(row)->text(2);
+        return QString{};
+    };
+
+    button("cppDebuggerStart")->click();
+    QTRY_VERIFY2_WITH_TIMEOUT(button("cppDebuggerContinue")->isEnabled(), qPrintable(status->text() + output->toPlainText()), 40000);
+    QCOMPARE(lastLine(), 3);
+    QCOMPARE(host.executionLines.last().first, host.path);
+    QVERIFY(status->text().contains(QStringLiteral("square")));
+    QTRY_COMPARE_WITH_TIMEOUT(variableValue(QStringLiteral("v")), QStringLiteral("7"), 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(stack->topLevelItemCount(), 2, 5000);
+    QVERIFY(stack->topLevelItem(0)->text(0).contains(QStringLiteral("square")));
+    QVERIFY(stack->topLevelItem(1)->text(0).contains(QStringLiteral("main")));
+
+    // Step over: line 4, and `result` now holds 49.
+    button("cppDebuggerStepOver")->click();
+    QTRY_COMPARE_WITH_TIMEOUT(lastLine(), 4, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(variableValue(QStringLiteral("result")), QStringLiteral("49"), 5000);
+
+    // Moving the breakpoint while paused takes effect: drop line 3, add line 9.
+    host.breakpoints = {9};
+    host.breakpointCallback(host.breakpointUserData, nullptr);
+    button("cppDebuggerContinue")->click();
+    QTRY_COMPARE_WITH_TIMEOUT(lastLine(), 9, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(variableValue(QStringLiteral("y")), QStringLiteral("49"), 5000);
+
+    button("cppDebuggerContinue")->click();
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("exited normally")), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(button("cppDebuggerStart")->isEnabled(), 5000);
+    QVERIFY2(output->toPlainText().contains(QStringLiteral("49")), qPrintable(output->toPlainText()));
+    QCOMPARE(lastLine(), 0);                           // marker cleared at exit
+
+    // A build error is reported and leaves the debugger idle.
+    {
+        QFile file(source);
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write("int main() { return missing; }\n");
+    }
+    button("cppDebuggerStart")->click();
+    QTRY_VERIFY2_WITH_TIMEOUT(status->text().contains(QStringLiteral("Build failed")),
+                              qPrintable(status->text() + QStringLiteral(" | ") + output->toPlainText()), 30000);
+    QVERIFY(button("cppDebuggerStart")->isEnabled());
+    QVERIFY(output->toPlainText().contains(QStringLiteral("missing")));
+
+    delete view;
+    descriptor->deactivate(descriptor->extension_context);
+    debugHost = nullptr;
+}
+
+void EditorTests::dockCanOpenAsLargeEditorTab()
+{
+    MainWindow window;
+    window.resize(1100, 700);
+    window.show();
+    auto *dock = window.findChild<QDockWidget *>(QStringLiteral("terminalDock"));
+    QVERIFY(dock != nullptr);
+    QWidget *content = dock->widget();
+    auto *button = dock->titleBarWidget()->findChild<QToolButton *>(QStringLiteral("dockExpandButton"));
+    QVERIFY(button != nullptr);
+    const int before = window.editorTabs()->count();
+    button->click();
+    QCOMPARE(window.editorTabs()->count(), before + 1);
+    QCOMPARE(window.editorTabs()->widget(window.editorTabs()->currentIndex()), content);
+    QVERIFY(dock->isHidden());
+    // Closing that tab returns the panel to its dock.
+    window.editorTabs()->tabBar()->setCurrentIndex(window.editorTabs()->currentIndex());
+    emit window.editorTabs()->tabCloseRequested(window.editorTabs()->currentIndex());
+    QCOMPARE(window.editorTabs()->count(), before);
+    QCOMPARE(dock->widget(), content);
+    QVERIFY(dock->isVisible());
 }
 
 QTEST_MAIN(EditorTests)

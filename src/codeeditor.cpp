@@ -1,5 +1,7 @@
 #include "codeeditor.h"
 
+#include <limits>
+
 #include <QAbstractItemView>
 #include <QCompleter>
 #include <QFile>
@@ -9,6 +11,7 @@
 #include <QMouseEvent>
 #include <QStringConverter>
 #include <QTextBlockUserData>
+#include <QPlainTextDocumentLayout>
 #include <QPainter>
 #include <QResizeEvent>
 #include <QRegularExpression>
@@ -41,9 +44,36 @@ bool isClosingCharacter(const QChar character)
         || character == QLatin1Char('"') || character == QLatin1Char('`');
 }
 
-class BreakpointData final : public QTextBlockUserData
+class BlockData final : public QTextBlockUserData
 {
+public:
+    bool breakpoint = false;
+    bool folded = false;
+    int hiddenLines = 0;   // how many following lines this fold hides
 };
+
+BlockData *blockData(const QTextBlock &block, bool create)
+{
+    auto *data = static_cast<BlockData *>(block.userData());
+    if (!data && create) {
+        data = new BlockData;
+        QTextBlock mutableBlock = block;
+        mutableBlock.setUserData(data);
+    }
+    return data;
+}
+
+bool hasBreakpoint(const QTextBlock &block)
+{
+    const auto *data = blockData(block, false);
+    return data && data->breakpoint;
+}
+
+bool isFoldedBlock(const QTextBlock &block)
+{
+    const auto *data = blockData(block, false);
+    return data && data->folded;
+}
 
 class LineNumberArea final : public QWidget
 {
@@ -70,7 +100,7 @@ protected:
     void mousePressEvent(QMouseEvent *event) override
     {
         if (event->button() == Qt::LeftButton) {
-            m_editor->handleGutterClick(qRound(event->position().y()));
+            m_editor->handleGutterClick(event->position().toPoint());
             event->accept();
         } else {
             QWidget::mousePressEvent(event);
@@ -109,7 +139,18 @@ CodeEditor::CodeEditor(QWidget *parent)
             [this] { updateLineNumberAreaWidth(); });
     connect(this, &QPlainTextEdit::updateRequest, this,
             &CodeEditor::updateLineNumberArea);
+    connect(document(), &QTextDocument::contentsChange, this, [this](int position, int, int) {
+        // Editing a folded region (or its first line) expands it so nothing is edited blindly.
+        QTextBlock block = document()->findBlock(position);
+        if (!block.isValid()) return;
+        if (isFoldedBlock(block)) { unfoldBlock(block); return; }
+        if (!block.isVisible()) {
+            for (QTextBlock candidate = block.previous(); candidate.isValid(); candidate = candidate.previous())
+                if (isFoldedBlock(candidate)) { unfoldBlock(candidate); break; }
+        }
+    });
     connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
+        ensureCursorUnfolded();
         highlightCurrentLine();
         updateCompletionCandidate();
         const auto cursor = textCursor();
@@ -127,7 +168,7 @@ int CodeEditor::lineNumberAreaWidth() const
     if (!m_showLineNumbers) return 0;
     int digits = 1;
     for (int lines = qMax(1, blockCount()); lines >= 10; lines /= 10) ++digits;
-    return 28 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
+    return 54 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
 }
 
 void CodeEditor::reloadSettings()
@@ -285,6 +326,33 @@ void CodeEditor::refreshExtraSelections()
     setExtraSelections(selections);
 }
 
+void CodeEditor::paintEvent(QPaintEvent *event)
+{
+    QPlainTextEdit::paintEvent(event);
+    // A small "…" chip after folded lines, like other editors.
+    QPainter painter(viewport());
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    for (QTextBlock block = firstVisibleBlock(); block.isValid(); block = block.next()) {
+        if (!block.isVisible()) continue;
+        const QRectF geometry = blockBoundingGeometry(block).translated(contentOffset());
+        if (geometry.top() > event->rect().bottom()) break;
+        if (geometry.bottom() < event->rect().top() || !isFoldedBlock(block)) continue;
+        QTextCursor end(block);
+        end.movePosition(QTextCursor::EndOfBlock);
+        const QRect caret = cursorRect(end);
+        const QString chip = QStringLiteral("…");
+        const int width = fontMetrics().horizontalAdvance(chip) + 12;
+        const QRectF box(caret.right() + 8, caret.top() + 2, width, caret.height() - 4);
+        QColor fill = m_lineNumberColor;
+        fill.setAlpha(50);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(fill);
+        painter.drawRoundedRect(box, 4, 4);
+        painter.setPen(m_lineNumberColor);
+        painter.drawText(box, Qt::AlignCenter, chip);
+    }
+}
+
 void CodeEditor::paintLineNumberArea(QPaintEvent *event)
 {
     QPainter painter(m_lineNumberArea);
@@ -308,7 +376,7 @@ void CodeEditor::paintLineNumberArea(QPaintEvent *event)
                 hasError |= problem.severity == DiagnosticSeverity::Error;
                 hasWarning |= problem.severity == DiagnosticSeverity::Warning;
             }
-            if (block.userData()) {
+            if (hasBreakpoint(block)) {
                 painter.setRenderHint(QPainter::Antialiasing, true);
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(QColor(QStringLiteral("#e5484d")));
@@ -330,9 +398,24 @@ void CodeEditor::paintLineNumberArea(QPaintEvent *event)
                            : hasWarning ? QColor(QStringLiteral("#d29922"))
                            : blockNumber == currentBlock ? m_activeLineNumberColor
                                                          : m_lineNumberColor);
-            painter.drawText(0, top, m_lineNumberArea->width() - 8,
+            painter.drawText(0, top, m_lineNumberArea->width() - 22,
                              fontMetrics().height(), Qt::AlignRight,
                              QString::number(blockNumber + 1));
+            if (isFoldStart(block) || isFoldedBlock(block)) {
+                const int cx = m_lineNumberArea->width() - 12;
+                const int cy = top + fontMetrics().height() / 2;
+                painter.setRenderHint(QPainter::Antialiasing, true);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(blockNumber == currentBlock ? m_activeLineNumberColor : m_lineNumberColor);
+                if (isFoldedBlock(block)) {
+                    const QPointF arrow[3] = {{cx - 2.5, cy - 4.0}, {cx - 2.5, cy + 4.0}, {cx + 3.5, cy}};
+                    painter.drawPolygon(arrow, 3);
+                } else {
+                    const QPointF arrow[3] = {{cx - 4.0, cy - 2.5}, {cx + 4.0, cy - 2.5}, {cx, cy + 3.5}};
+                    painter.drawPolygon(arrow, 3);
+                }
+                painter.setRenderHint(QPainter::Antialiasing, false);
+            }
         }
         block = block.next();
         top = bottom;
@@ -545,6 +628,19 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
     if (acceptKey && !m_completionDismissed && m_completer->popup()->isVisible()) {
         const QString completion = m_completionCandidate;
         if (!completion.isEmpty()) insertCompletion(completion);
+        event->accept();
+        return;
+    }
+    if (event->key() == Qt::Key_Backtab) {
+        outdentSelection();
+        event->accept();
+        return;
+    }
+    if (event->key() == Qt::Key_Tab && event->modifiers() == Qt::NoModifier
+        && textCursor().hasSelection()
+        && document()->findBlock(textCursor().selectionStart())
+            != document()->findBlock(textCursor().selectionEnd())) {
+        indentSelection();
         event->accept();
         return;
     }
@@ -780,14 +876,14 @@ void CodeEditor::toggleBreakpoint(int line)
 {
     const QTextBlock block = document()->findBlockByNumber(line - 1);
     if (!block.isValid()) return;
-    setBreakpoint(line, block.userData() == nullptr);
+    setBreakpoint(line, !hasBreakpoint(block));
 }
 
 void CodeEditor::setBreakpoint(int line, bool enabled)
 {
     QTextBlock block = document()->findBlockByNumber(line - 1);
-    if (!block.isValid() || (block.userData() != nullptr) == enabled) return;
-    block.setUserData(enabled ? new BreakpointData : nullptr);
+    if (!block.isValid() || hasBreakpoint(block) == enabled) return;
+    blockData(block, true)->breakpoint = enabled;
     m_lineNumberArea->update();
     emit breakpointsChanged();
 }
@@ -796,7 +892,7 @@ QList<int> CodeEditor::breakpoints() const
 {
     QList<int> lines;
     for (QTextBlock block = document()->begin(); block.isValid(); block = block.next())
-        if (block.userData()) lines.push_back(block.blockNumber() + 1);
+        if (hasBreakpoint(block)) lines.push_back(block.blockNumber() + 1);
     return lines;
 }
 
@@ -820,9 +916,16 @@ int CodeEditor::executionLine() const
     return m_executionLine;
 }
 
-void CodeEditor::handleGutterClick(int y)
+void CodeEditor::handleGutterClick(const QPoint &position)
 {
-    const QTextCursor cursor = cursorForPosition(QPoint(0, qMax(0, y)));
+    const QTextCursor cursor = cursorForPosition(QPoint(0, qMax(0, position.y())));
+    if (position.x() >= m_lineNumberArea->width() - 22) {
+        const QTextBlock block = cursor.block();
+        if (isFoldStart(block) || isFoldedBlock(block)) {
+            toggleFoldAtLine(cursor.blockNumber() + 1);
+            return;
+        }
+    }
     toggleBreakpoint(cursor.blockNumber() + 1);
 }
 
@@ -869,4 +972,350 @@ void CodeEditor::setSyntaxHighlighter(QSyntaxHighlighter *highlighter)
     if (m_highlighter == highlighter) return;
     delete m_highlighter;
     m_highlighter = highlighter;
+}
+
+int CodeEditor::blockIndentColumns(const QTextBlock &block) const
+{
+    const QString text = block.text();
+    int columns = 0;
+    for (const QChar ch : text) {
+        if (ch == QLatin1Char(' ')) ++columns;
+        else if (ch == QLatin1Char('\t')) columns += m_tabSize - columns % m_tabSize;
+        else break;
+    }
+    return columns;
+}
+
+bool CodeEditor::isFoldStart(const QTextBlock &block) const
+{
+    if (!block.isValid() || block.text().trimmed().isEmpty()) return false;
+    const int indent = blockIndentColumns(block);
+    for (QTextBlock next = block.next(); next.isValid(); next = next.next()) {
+        if (next.text().trimmed().isEmpty()) continue;
+        return blockIndentColumns(next) > indent;
+    }
+    return false;
+}
+
+int CodeEditor::foldEndBlock(const QTextBlock &start) const
+{
+    if (!isFoldStart(start)) return -1;
+    const int indent = blockIndentColumns(start);
+    int last = -1;
+    for (QTextBlock next = start.next(); next.isValid(); next = next.next()) {
+        if (next.text().trimmed().isEmpty()) continue;
+        if (blockIndentColumns(next) <= indent) break;
+        last = next.blockNumber();
+    }
+    return last;
+}
+
+void CodeEditor::refreshAfterFold(int firstBlock, int lastBlock)
+{
+    const QTextBlock first = document()->findBlockByNumber(firstBlock);
+    const QTextBlock last = document()->findBlockByNumber(lastBlock);
+    if (first.isValid() && last.isValid())
+        document()->markContentsDirty(first.position(), last.position() + last.length() - first.position());
+    if (auto *layout = qobject_cast<QPlainTextDocumentLayout *>(document()->documentLayout()))
+        layout->requestUpdate();
+    viewport()->update();
+    m_lineNumberArea->update();
+}
+
+void CodeEditor::foldBlock(QTextBlock start)
+{
+    const int end = foldEndBlock(start);
+    if (end < 0) return;
+    auto *foldData = blockData(start, true);
+    foldData->folded = true;
+    foldData->hiddenLines = end - start.blockNumber();
+    for (QTextBlock block = start.next(); block.isValid() && block.blockNumber() <= end; block = block.next())
+        block.setVisible(false);
+    refreshAfterFold(start.blockNumber(), end);
+    // Keep the cursor on a visible line.
+    if (!textCursor().block().isVisible()) setTextCursor(QTextCursor(start));
+}
+
+void CodeEditor::unfoldBlock(QTextBlock start)
+{
+    auto *data = blockData(start, false);
+    if (!data || !data->folded) return;
+    data->folded = false;
+    const int end = start.blockNumber() + data->hiddenLines;
+    data->hiddenLines = 0;
+    for (QTextBlock block = start.next(); block.isValid() && block.blockNumber() <= end;) {
+        block.setVisible(true);
+        if (isFoldedBlock(block)) {
+            const int inner = block.blockNumber() + blockData(block, false)->hiddenLines;
+            while (block.isValid() && block.blockNumber() <= inner) block = block.next();
+        } else {
+            block = block.next();
+        }
+    }
+    refreshAfterFold(start.blockNumber(), qMax(start.blockNumber(), end));
+}
+
+void CodeEditor::ensureCursorUnfolded()
+{
+    const QTextBlock current = textCursor().block();
+    if (current.isVisible()) return;
+    for (QTextBlock block = current.previous(); block.isValid(); block = block.previous())
+        if (isFoldedBlock(block)
+            && block.blockNumber() + blockData(block, false)->hiddenLines >= current.blockNumber()) {
+            unfoldBlock(block);
+            if (current.isVisible()) return;
+        }
+}
+
+void CodeEditor::toggleFoldAtLine(int line)
+{
+    const QTextBlock block = document()->findBlockByNumber(line - 1);
+    if (!block.isValid()) return;
+    if (isFoldedBlock(block)) unfoldBlock(block);
+    else foldBlock(block);
+}
+
+bool CodeEditor::isFolded(int line) const
+{
+    return isFoldedBlock(document()->findBlockByNumber(line - 1));
+}
+
+void CodeEditor::foldAtCursor()
+{
+    QTextBlock block = textCursor().block();
+    if (!isFoldStart(block) || isFoldedBlock(block)) {
+        const int indent = blockIndentColumns(block);
+        QTextBlock found;
+        for (QTextBlock candidate = block.previous(); candidate.isValid(); candidate = candidate.previous()) {
+            if (candidate.text().trimmed().isEmpty() || !candidate.isVisible()) continue;
+            if (blockIndentColumns(candidate) < indent && isFoldStart(candidate)
+                && foldEndBlock(candidate) >= block.blockNumber()) { found = candidate; break; }
+        }
+        if (found.isValid()) block = found;
+    }
+    if (isFoldStart(block) && !isFoldedBlock(block)) foldBlock(block);
+}
+
+void CodeEditor::unfoldAtCursor()
+{
+    const QTextBlock block = textCursor().block();
+    if (isFoldedBlock(block)) unfoldBlock(block);
+}
+
+void CodeEditor::foldAll()
+{
+    for (QTextBlock block = document()->begin(); block.isValid();) {
+        if (block.isVisible() && isFoldStart(block) && !isFoldedBlock(block)) {
+            const int end = foldEndBlock(block);
+            foldBlock(block);
+            block = document()->findBlockByNumber(qMax(end, block.blockNumber()) + 1);
+        } else {
+            block = block.next();
+        }
+    }
+}
+
+void CodeEditor::unfoldAll()
+{
+    for (QTextBlock block = document()->begin(); block.isValid(); block = block.next()) {
+        if (auto *data = blockData(block, false)) data->folded = false;
+        block.setVisible(true);
+    }
+    refreshAfterFold(0, document()->blockCount() - 1);
+}
+
+QPair<int, int> CodeEditor::selectedBlockRange() const
+{
+    const QTextCursor cursor = textCursor();
+    const QTextBlock first = document()->findBlock(cursor.selectionStart());
+    QTextBlock last = document()->findBlock(cursor.selectionEnd());
+    if (cursor.hasSelection() && last.position() == cursor.selectionEnd() && last != first)
+        last = last.previous();
+    return {first.blockNumber(), last.blockNumber()};
+}
+
+void CodeEditor::moveLines(int direction)
+{
+    const auto range = selectedBlockRange();
+    QTextDocument *doc = document();
+    const QTextBlock first = doc->findBlockByNumber(range.first);
+    const QTextBlock last = doc->findBlockByNumber(range.second);
+    const QTextBlock neighbour = direction < 0 ? first.previous() : last.next();
+    if (!neighbour.isValid()) return;
+
+    QTextCursor selection = textCursor();
+    const int anchor = selection.anchor();
+    const int position = selection.position();
+    const QString neighbourText = neighbour.text();
+    QTextCursor edit(doc);
+    edit.beginEditBlock();
+    int delta;
+    if (direction < 0) {
+        // Re-insert the line above after the block, then remove the original.
+        edit.setPosition(last.position() + last.length() - 1);
+        edit.insertText(QLatin1Char('\n') + neighbourText);
+        edit.setPosition(neighbour.position());
+        edit.setPosition(first.position(), QTextCursor::KeepAnchor);
+        edit.removeSelectedText();
+        delta = -(neighbourText.size() + 1);
+    } else {
+        const int neighbourNumber = neighbour.blockNumber();
+        edit.setPosition(first.position());
+        edit.insertText(neighbourText + QLatin1Char('\n'));
+        const QTextBlock moved = doc->findBlockByNumber(neighbourNumber + 1);
+        edit.setPosition(moved.position() - 1);
+        edit.setPosition(moved.position() + moved.length() - 1, QTextCursor::KeepAnchor);
+        edit.removeSelectedText();
+        delta = neighbourText.size() + 1;
+    }
+    edit.endEditBlock();
+    QTextCursor restored(doc);
+    restored.setPosition(anchor + delta);
+    restored.setPosition(position + delta, QTextCursor::KeepAnchor);
+    setTextCursor(restored);
+}
+
+void CodeEditor::duplicateLines()
+{
+    const auto range = selectedBlockRange();
+    QTextDocument *doc = document();
+    const QTextBlock first = doc->findBlockByNumber(range.first);
+    const QTextBlock last = doc->findBlockByNumber(range.second);
+    QString text;
+    for (QTextBlock block = first; block.isValid() && block.blockNumber() <= range.second; block = block.next())
+        text += block.text() + (block.blockNumber() < range.second ? QStringLiteral("\n") : QString());
+    QTextCursor edit(doc);
+    edit.beginEditBlock();
+    edit.setPosition(last.position() + last.length() - 1);
+    const int start = edit.position() + 1;
+    edit.insertText(QLatin1Char('\n') + text);
+    edit.endEditBlock();
+    QTextCursor restored(doc);
+    restored.setPosition(start);
+    restored.setPosition(start + text.size(), QTextCursor::KeepAnchor);
+    setTextCursor(restored);
+}
+
+void CodeEditor::deleteLines()
+{
+    const auto range = selectedBlockRange();
+    QTextDocument *doc = document();
+    const QTextBlock first = doc->findBlockByNumber(range.first);
+    const QTextBlock last = doc->findBlockByNumber(range.second);
+    QTextCursor edit(doc);
+    edit.beginEditBlock();
+    if (last.next().isValid()) {
+        edit.setPosition(first.position());
+        edit.setPosition(last.next().position(), QTextCursor::KeepAnchor);
+    } else if (first.previous().isValid()) {
+        edit.setPosition(first.previous().position() + first.previous().length() - 1);
+        edit.setPosition(last.position() + last.length() - 1, QTextCursor::KeepAnchor);
+    } else {
+        edit.setPosition(first.position());
+        edit.setPosition(last.position() + last.length() - 1, QTextCursor::KeepAnchor);
+    }
+    edit.removeSelectedText();
+    edit.endEditBlock();
+}
+
+void CodeEditor::setCommentSyntaxProvider(std::function<CommentSyntax()> provider)
+{
+    m_commentProvider = std::move(provider);
+}
+
+void CodeEditor::toggleComment()
+{
+    const CommentSyntax syntax = m_commentProvider ? m_commentProvider() : CommentSyntax{};
+    if (!syntax.isValid()) return;
+    const auto range = selectedBlockRange();
+    QTextDocument *doc = document();
+    const bool lineStyle = !syntax.line.isEmpty();
+    const QString open = lineStyle ? syntax.line : syntax.blockStart;
+    const QString close = lineStyle ? QString{} : syntax.blockEnd;
+
+    bool allCommented = true;
+    bool anyText = false;
+    int minIndent = std::numeric_limits<int>::max();
+    for (QTextBlock block = doc->findBlockByNumber(range.first);
+         block.isValid() && block.blockNumber() <= range.second; block = block.next()) {
+        const QString trimmed = block.text().trimmed();
+        if (trimmed.isEmpty()) continue;
+        anyText = true;
+        minIndent = qMin(minIndent, int(block.text().indexOf(trimmed.front())));
+        if (!trimmed.startsWith(open) || (!close.isEmpty() && !trimmed.endsWith(close)))
+            allCommented = false;
+    }
+    if (!anyText) return;
+    QTextCursor edit(doc);
+    edit.beginEditBlock();
+    for (QTextBlock block = doc->findBlockByNumber(range.first);
+         block.isValid() && block.blockNumber() <= range.second; block = block.next()) {
+        const QString text = block.text();
+        if (text.trimmed().isEmpty()) continue;
+        const int indent = text.indexOf(text.trimmed().front());
+        if (allCommented) {
+            int start = block.position() + indent;
+            int removeLength = open.size() + (text.mid(indent + open.size(), 1) == QStringLiteral(" ") ? 1 : 0);
+            edit.setPosition(start);
+            edit.setPosition(start + removeLength, QTextCursor::KeepAnchor);
+            edit.removeSelectedText();
+            if (!close.isEmpty()) {
+                const QString updated = block.text();
+                int endAt = updated.lastIndexOf(close);
+                if (endAt >= 0) {
+                    int from = block.position() + endAt;
+                    int len = close.size();
+                    if (endAt > 0 && updated.at(endAt - 1) == QLatin1Char(' ')) { --from; ++len; }
+                    edit.setPosition(from);
+                    edit.setPosition(from + len, QTextCursor::KeepAnchor);
+                    edit.removeSelectedText();
+                }
+            }
+        } else {
+            edit.setPosition(block.position() + (lineStyle ? minIndent : indent));
+            edit.insertText(open + QLatin1Char(' '));
+            if (!close.isEmpty()) {
+                edit.setPosition(block.position() + block.length() - 1);
+                edit.insertText(QLatin1Char(' ') + close);
+            }
+        }
+    }
+    edit.endEditBlock();
+}
+
+void CodeEditor::indentSelection()
+{
+    const auto range = selectedBlockRange();
+    const QString unit = m_insertSpaces ? QString(m_tabSize, QLatin1Char(' ')) : QStringLiteral("\t");
+    QTextCursor edit(document());
+    edit.beginEditBlock();
+    for (int number = range.first; number <= range.second; ++number) {
+        const QTextBlock block = document()->findBlockByNumber(number);
+        if (block.text().isEmpty()) continue;
+        edit.setPosition(block.position());
+        edit.insertText(unit);
+    }
+    edit.endEditBlock();
+}
+
+void CodeEditor::outdentSelection()
+{
+    const auto range = selectedBlockRange();
+    QTextCursor edit(document());
+    edit.beginEditBlock();
+    for (int number = range.first; number <= range.second; ++number) {
+        const QTextBlock block = document()->findBlockByNumber(number);
+        const QString text = block.text();
+        int remove = 0;
+        if (text.startsWith(QLatin1Char('\t'))) {
+            remove = 1;
+        } else {
+            while (remove < m_tabSize && remove < text.size() && text.at(remove) == QLatin1Char(' ')) ++remove;
+        }
+        if (remove == 0) continue;
+        edit.setPosition(block.position());
+        edit.setPosition(block.position() + remove, QTextCursor::KeepAnchor);
+        edit.removeSelectedText();
+    }
+    edit.endEditBlock();
 }

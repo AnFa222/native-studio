@@ -44,6 +44,8 @@ add_library(nativeide_core STATIC
     src/settingsdialog.cpp
     src/settingsdialog.h
     src/terminalwidget.cpp
+    src/textreplace.cpp
+    src/textreplace.h
     src/terminalwidget.h
 )
 
@@ -138,8 +140,51 @@ set_target_properties(native_python_debugger PROPERTIES
 configure_file(extensions/python_variable_explorer/extension.json
                "${STORE_EXTENSION_BUILD_DIR}/native_python_debugger.json" COPYONLY)
 
+add_library(native_markdown_preview MODULE
+    extensions/markdown_preview/markdown_preview.cpp
+    extensions/markdown_preview/markdownpreviewwidget.cpp
+    extensions/markdown_preview/markdownpreviewwidget.h
+    src/extension_api.h
+)
+target_include_directories(native_markdown_preview PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(native_markdown_preview PRIVATE Qt6::Widgets)
+set_target_properties(native_markdown_preview PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "native_markdown_preview"
+    LIBRARY_OUTPUT_DIRECTORY "${STORE_EXTENSION_BUILD_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY "${STORE_EXTENSION_BUILD_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY_RELEASE "${STORE_EXTENSION_BUILD_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${STORE_EXTENSION_BUILD_DIR}"
+)
+configure_file(extensions/markdown_preview/extension.json
+               "${STORE_EXTENSION_BUILD_DIR}/native_markdown_preview.json" COPYONLY)
+
+add_library(native_cpp_debugger MODULE
+    extensions/cpp_debugger/cpp_debugger.cpp
+    extensions/cpp_debugger/cppdebuggerwidget.cpp
+    extensions/cpp_debugger/cppdebuggerwidget.h
+    extensions/cpp_debugger/gdbmi.cpp
+    extensions/cpp_debugger/gdbmi.h
+    src/extension_api.h
+)
+target_include_directories(native_cpp_debugger PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/extensions/cpp_debugger"
+)
+target_link_libraries(native_cpp_debugger PRIVATE Qt6::Widgets)
+set_target_properties(native_cpp_debugger PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "native_cpp_debugger"
+    LIBRARY_OUTPUT_DIRECTORY "${STORE_EXTENSION_BUILD_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY "${STORE_EXTENSION_BUILD_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY_RELEASE "${STORE_EXTENSION_BUILD_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${STORE_EXTENSION_BUILD_DIR}"
+)
+configure_file(extensions/cpp_debugger/extension.json
+               "${STORE_EXTENSION_BUILD_DIR}/native_cpp_debugger.json" COPYONLY)
+
 foreach(extension_target IN ITEMS native_code_tidy_extension native_git_extension
-                                  native_python_debugger)
+                                  native_python_debugger native_markdown_preview native_cpp_debugger)
     if(MSVC)
         target_compile_options(${extension_target} PRIVATE /W4 /permissive-)
     else()
@@ -191,6 +236,38 @@ set_target_properties(language_python PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/plugins/languages"
 )
 
+foreach(web_lang IN ITEMS json:Json html:Html css:Css javascript:JavaScript markdown:Markdown)
+    string(REPLACE ":" ";" web_parts "${web_lang}")
+    list(GET web_parts 0 web_dir)
+    list(GET web_parts 1 web_class)
+    string(TOLOWER "${web_class}" web_class_lower)
+    set(web_target "language_${web_dir}")
+    qt_add_plugin(${web_target} MODULE
+        CLASS_NAME ${web_class}LanguagePlugin
+        plugins/${web_dir}/${web_class_lower}languageplugin.cpp
+        plugins/${web_dir}/${web_class_lower}languageplugin.h
+        plugins/${web_dir}/${web_dir}plugin.json
+        plugins/common/rulelanguage.cpp
+        plugins/common/rulelanguage.h
+        src/languageplugin.h
+    )
+    target_include_directories(${web_target} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/plugins/common"
+    )
+    target_link_libraries(${web_target} PRIVATE Qt6::Widgets)
+    set_target_properties(${web_target} PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/languages"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/languages"
+        LIBRARY_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/plugins/languages"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/plugins/languages"
+    )
+    install(TARGETS ${web_target}
+        LIBRARY DESTINATION bin/plugins/languages
+        RUNTIME DESTINATION bin/plugins/languages
+    )
+endforeach()
+
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
@@ -199,7 +276,9 @@ if(BUILD_TESTING)
     )
     target_link_libraries(nativeide_tests PRIVATE nativeide_core Qt6::Test)
     add_dependencies(nativeide_tests native_code_tidy_extension native_git_extension
-                     native_python_debugger)
+                     native_python_debugger native_markdown_preview native_cpp_debugger)
+    target_sources(nativeide_tests PRIVATE extensions/cpp_debugger/gdbmi.cpp extensions/cpp_debugger/gdbmi.h)
+    target_include_directories(nativeide_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/extensions/cpp_debugger")
     add_test(NAME nativeide_tests COMMAND nativeide_tests)
     set_tests_properties(nativeide_tests PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"

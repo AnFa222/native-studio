@@ -239,7 +239,7 @@ void ExtensionStoreDialog::refreshCatalog()
                 return;
             }
             QJsonParseError parseError;
-            const QJsonDocument document = QJsonDocument::fromJson(indexReply->readAll(), &parseError);
+            const QJsonDocument document = QJsonDocument::fromJson(ReleaseCatalog::withoutBom(indexReply->readAll()), &parseError);
             indexReply->deleteLater();
             if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
                 setStatus(tr("The extension index is not valid JSON."), true);
@@ -324,7 +324,7 @@ void ExtensionStoreDialog::installOrUpdateSelected()
 void ExtensionStoreDialog::downloadBinary(const CatalogEntry &entry,
                                            const QByteArray &manifestData)
 {
-    const QJsonDocument manifest = QJsonDocument::fromJson(manifestData);
+    const QJsonDocument manifest = QJsonDocument::fromJson(ReleaseCatalog::withoutBom(manifestData));
     if (!manifest.isObject() || manifest.object().value(QStringLiteral("id")).toString()
             .compare(entry.id, Qt::CaseInsensitive) != 0) {
         setStatus(tr("The downloaded manifest does not match the catalog entry."), true);
