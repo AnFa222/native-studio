@@ -1109,7 +1109,8 @@ bool ExtensionManager::registerView(LoadedExtension *owner, const NsViewSpec *vi
         || !validId.match(registered->dockObjectName).hasMatch()
         || (registered->defaultLocation != NS_VIEW_LOCATION_LEFT
             && registered->defaultLocation != NS_VIEW_LOCATION_RIGHT
-            && registered->defaultLocation != NS_VIEW_LOCATION_BOTTOM)
+            && registered->defaultLocation != NS_VIEW_LOCATION_BOTTOM
+            && registered->defaultLocation != NS_VIEW_LOCATION_EDITOR)
         || std::any_of(m_views.cbegin(), m_views.cend(), [&registered](const auto &existing) {
             return existing->id.compare(registered->id, Qt::CaseInsensitive) == 0
                 || existing->dockObjectName.compare(registered->dockObjectName,

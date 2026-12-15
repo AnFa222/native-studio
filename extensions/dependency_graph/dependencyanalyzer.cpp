@@ -1,5 +1,6 @@
 #include "dependencyanalyzer.h"
 
+#include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -62,6 +63,7 @@ Index build(const QList<SourceFile> &files)
     Index index;
     index.fileCount = static_cast<int>(files.size());
     // Symbols per file, remembering each file's blanked lines.
+    QSet<QString> seenSymbols;
     QList<QStringList> fileLines;
     QList<QList<int>> fileSymbols;
     for (const SourceFile &file : files) {
@@ -84,6 +86,11 @@ Index build(const QList<SourceFile> &files)
             symbol.endLine = qMax(symbol.line, object.value(QStringLiteral("endLine")).toInt());
             symbol.depth = object.value(QStringLiteral("depth")).toInt();
             if (symbol.name.isEmpty() || symbol.line < 1) continue;
+            // The same definition reached through two spellings of its path counts once.
+            const QString key = QDir::cleanPath(file.path).toLower() + QLatin1Char('|') + symbol.name
+                + QLatin1Char('|') + QString::number(symbol.line);
+            if (seenSymbols.contains(key)) continue;
+            seenSymbols.insert(key);
             ids.push_back(symbol.id);
             index.symbols.push_back(symbol);
         }

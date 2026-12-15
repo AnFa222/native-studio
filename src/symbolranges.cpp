@@ -59,7 +59,7 @@ bool isCodeKind(const QString &kind)
 {
     static const QStringList kinds{QStringLiteral("function"), QStringLiteral("method"), QStringLiteral("class"),
                                    QStringLiteral("struct"), QStringLiteral("interface"), QStringLiteral("enum"),
-                                   QStringLiteral("enum_class"), QStringLiteral("enum_struct"), QStringLiteral("union")};
+                                   QStringLiteral("enum_class"), QStringLiteral("enum_struct"), QStringLiteral("union"), QStringLiteral("def")};
     return kinds.contains(kind);
 }
 

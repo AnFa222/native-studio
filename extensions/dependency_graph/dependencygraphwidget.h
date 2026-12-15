@@ -45,6 +45,7 @@ public:
 
 private:
     void redraw();
+    void fitGraph();
     void goBack();
     void exportImage();
     void showEmpty(const QString &text);
@@ -54,6 +55,7 @@ private:
     int m_focus = -1;
     int m_shownNodes = 0;
     int m_shownEdges = 0;
+    bool m_autoFit = true;
     QList<int> m_history;
     QLabel *m_title = nullptr;
     QLabel *m_status = nullptr;

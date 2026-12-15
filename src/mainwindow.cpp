@@ -967,6 +967,16 @@ bool MainWindow::showExtensionView(const QString &viewId)
 {
     for (QDockWidget *dock : findChildren<QDockWidget *>()) {
         if (dock->property("extensionViewId").toString() != viewId) continue;
+        // A view living in an editor tab is brought forward there, not as its hidden dock.
+        for (auto it = m_dockedInEditor.cbegin(); it != m_dockedInEditor.cend(); ++it) {
+            if (it.value() != dock) continue;
+            for (QTabWidget *tabs : editorGroups()) {
+                const int index = tabs->indexOf(it.key());
+                if (index < 0) continue;
+                tabs->setCurrentIndex(index);
+                return true;
+            }
+        }
         dock->show();
         dock->raise();
         return true;
@@ -997,8 +1007,10 @@ bool MainWindow::showExtensionView(const QString &viewId)
     else if (info.defaultLocation == NS_VIEW_LOCATION_BOTTOM) area = Qt::BottomDockWidgetArea;
     // Do not use restoreDockWidget()/restoreState() for extension docks: Qt frees invalid
     // memory when a saved layout stacks them. Placement is stored by the IDE instead.
-    const QStringList saved = QSettings().value(
-        QStringLiteral("window/extensionPlacement/") + viewId).toStringList();
+    // Views that default to the editor area always start there; a remembered side placement only
+    // applies to views that default to a side or bottom dock.
+    const QStringList saved = info.defaultLocation == NS_VIEW_LOCATION_EDITOR ? QStringList{}
+        : QSettings().value(QStringLiteral("window/extensionPlacement/") + viewId).toStringList();
     bool placed = false;
     if (saved.size() == 4 && saved.at(3) == QStringLiteral("docked")) {
         const auto savedArea = static_cast<Qt::DockWidgetArea>(saved.at(0).toInt());
@@ -1021,6 +1033,7 @@ bool MainWindow::showExtensionView(const QString &viewId)
     if (!placed) addDockWidget(area, dock);
     dock->show();
     dock->raise();
+    if (!placed && info.defaultLocation == NS_VIEW_LOCATION_EDITOR) moveDockToEditor(dock);
     return true;
 }
 
@@ -1068,11 +1081,9 @@ bool MainWindow::restoreDockedView(QWidget *widget)
     if (it == m_dockedInEditor.end()) return false;
     QDockWidget *dock = it.value();
     m_dockedInEditor.erase(it);
-    if (dock) {
-        dock->setWidget(widget);
-        dock->show();
-        dock->raise();
-    }
+    // Closing the tab closes the view: it goes back into its (hidden) dock and stays closed until
+    // it is opened again from its menu or command, instead of popping up wherever it was docked.
+    if (dock) dock->setWidget(widget);
     return true;
 }
 
@@ -1911,7 +1922,12 @@ void MainWindow::openFile(const QString &path)
 CodeEditor *MainWindow::currentEditor() const
 {
     QTabWidget *tabs = m_activeTabs ? m_activeTabs : m_tabs;
-    return editorAt(tabs, tabs->currentIndex());
+    if (CodeEditor *editor = editorAt(tabs, tabs->currentIndex())) {
+        m_lastEditor = editor;
+        return editor;
+    }
+    // A dock view opened as a tab (dependency graph, preview...) is current: act on the last real editor.
+    return m_lastEditor;
 }
 CodeEditor *MainWindow::editorAt(int index) const { return qobject_cast<CodeEditor *>(m_tabs->widget(index)); }
 
@@ -3748,7 +3764,9 @@ QJsonArray MainWindow::symbolsForExtension(const QString &path) const
     QJsonArray result;
     for (int i = 0; i < symbols.size(); ++i) {
         const CodeSymbol &symbol = symbols.at(i);
-        result.push_back(QJsonObject{{QStringLiteral("name"), symbol.name}, {QStringLiteral("kind"), symbol.kind},
+        // Python reports "def"/"async def"; extensions get the common vocabulary.
+        const QString kind = symbol.kind.endsWith(QLatin1String("def")) ? QStringLiteral("function") : symbol.kind;
+        result.push_back(QJsonObject{{QStringLiteral("name"), symbol.name}, {QStringLiteral("kind"), kind},
                                      {QStringLiteral("line"), symbol.line + 1}, {QStringLiteral("column"), symbol.column + 1},
                                      {QStringLiteral("endLine"), ends.at(i) + 1}, {QStringLiteral("depth"), symbol.depth}});
     }

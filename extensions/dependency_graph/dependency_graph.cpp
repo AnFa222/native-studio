@@ -98,7 +98,7 @@ int32_t activate(void *, const NsHostApi *host, NsExtensionHandle extension)
     };
     const NsViewSpec graphView{
         sizeof(NsViewSpec), view("dependency.graph"), view("DEPENDENCY GRAPH"),
-        view("dependencyGraphDock"), NS_VIEW_LOCATION_BOTTOM, &createView, &projectChanged, nullptr
+        view("dependencyGraphDock"), NS_VIEW_LOCATION_EDITOR, &createView, &projectChanged, nullptr
     };
     return host->register_view(host->host_context, extension, &graphView)
         && host->register_command(host->host_context, extension, &command) ? 0 : -1;

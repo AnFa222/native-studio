@@ -212,6 +212,7 @@ private:
     QLabel *m_breadcrumbLabel = nullptr;
     QTimer *m_breadcrumbTimer = nullptr;
     QPointer<CodeEditor> m_breadcrumbEditor;
+    mutable QPointer<CodeEditor> m_lastEditor;   // last editor shown, for dock views opened as tabs
     int m_breadcrumbRevision = -1;
     QList<CodeSymbol> m_breadcrumbSymbols;
     QDockWidget *m_searchDock = nullptr;

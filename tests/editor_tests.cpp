@@ -68,6 +68,7 @@
 #include <QGraphicsItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
+#include <QScrollBar>
 #include <QToolBar>
 #include <QToolButton>
 
@@ -2516,6 +2517,7 @@ void EditorTests::cppDebuggerDrivesGdbEndToEnd()
 
 void EditorTests::dockCanOpenAsLargeEditorTab()
 {
+    ApplicationSettingsGuard settingsGuard;
     MainWindow window;
     window.resize(1100, 700);
     window.show();
@@ -2529,12 +2531,35 @@ void EditorTests::dockCanOpenAsLargeEditorTab()
     QCOMPARE(window.editorTabs()->count(), before + 1);
     QCOMPARE(window.editorTabs()->widget(window.editorTabs()->currentIndex()), content);
     QVERIFY(dock->isHidden());
-    // Closing that tab returns the panel to its dock.
+    // Closing that tab closes the panel: it returns to its dock but stays hidden, instead of
+    // popping back up wherever it used to be docked.
     window.editorTabs()->tabBar()->setCurrentIndex(window.editorTabs()->currentIndex());
     emit window.editorTabs()->tabCloseRequested(window.editorTabs()->currentIndex());
     QCOMPARE(window.editorTabs()->count(), before);
     QCOMPARE(dock->widget(), content);
+    QVERIFY(dock->isHidden());
+    dock->show();
     QVERIFY(dock->isVisible());
+
+    // Same for extension views: opening one that is in an editor tab selects that tab, and closing
+    // the tab closes the view; the command opens it again.
+    window.loadServicesNow();
+    QVERIFY(window.showExtensionView(QStringLiteral("git.sourceControl")));
+    auto *gitDock = window.findChild<QDockWidget *>(QStringLiteral("gitDock"));
+    QVERIFY(gitDock != nullptr);
+    QWidget *gitContent = gitDock->widget();
+    gitDock->titleBarWidget()->findChild<QToolButton *>(QStringLiteral("dockExpandButton"))->click();
+    const int withGit = window.editorTabs()->count();
+    QCOMPARE(window.editorTabs()->widget(window.editorTabs()->currentIndex()), gitContent);
+    window.editorTabs()->setCurrentIndex(0);
+    QVERIFY(window.showExtensionView(QStringLiteral("git.sourceControl")));
+    QCOMPARE(window.editorTabs()->widget(window.editorTabs()->currentIndex()), gitContent);
+    QVERIFY(gitDock->isHidden());                                               // not the dock behind it
+    emit window.editorTabs()->tabCloseRequested(window.editorTabs()->currentIndex());
+    QCOMPARE(window.editorTabs()->count(), withGit - 1);
+    QVERIFY(gitDock->isHidden());
+    QVERIFY(window.showExtensionView(QStringLiteral("git.sourceControl")));
+    QVERIFY(gitDock->isVisible());
 }
 
 void EditorTests::systemLanguagePluginsProvideSupport()
@@ -3032,6 +3057,9 @@ void EditorTests::dependencyAnalyzerLinksSymbols()
     app.text = QStringLiteral("def main():\n    # total is mentioned in a comment\n    print(total(2))\n    return Circle\n");
     app.symbolsJson = json({{"main", "function", 1, 4}});
 
+    SourceFile again = geometry;                                              // same file, spelled differently
+    again.path = QStringLiteral("C:\\P\\Geometry.cpp");
+    QCOMPARE(build({geometry, app, again}).symbols.size(), 5);
     const Index index = build({geometry, app});
     QCOMPARE(index.symbols.size(), 5);          // the macro is not a code symbol
     const auto id = [&index](const char *name) {
@@ -3103,6 +3131,19 @@ void EditorTests::hostExposesSymbolsAndProjectFiles()
     QVERIFY(window.projectFileText(secret.fileName()).isEmpty());               // outside the project
     QVERIFY(window.projectFileText(dir.filePath(QStringLiteral("../../etc/passwd"))).isEmpty());
     QVERIFY(window.symbolsForExtension(secret.fileName()).isEmpty());
+
+    const QString pyPath = dir.filePath(QStringLiteral("log.py"));
+    {
+        QFile file(pyPath);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("def error(message):\r\n    print(message)\r\n    with open('e.log', 'a') as f:\r\n        f.write(message)\r\n\r\nclass Log:\r\n    def info(self):\r\n        error('x')\r\n");
+    }
+    const QJsonArray pySymbols = window.symbolsForExtension(pyPath);
+    QCOMPARE(pySymbols.size(), 3);
+    QCOMPARE(pySymbols.at(0).toObject().value(QStringLiteral("kind")).toString(), QStringLiteral("function"));
+    QCOMPARE(pySymbols.at(0).toObject().value(QStringLiteral("endLine")).toInt(), 4);
+    QCOMPARE(pySymbols.at(1).toObject().value(QStringLiteral("endLine")).toInt(), 8);
+    QCOMPARE(pySymbols.at(2).toObject().value(QStringLiteral("endLine")).toInt(), 8);
 
     window.openFile(source);                                                    // unsaved edits are visible
     activeEditorOf(window)->moveCursor(QTextCursor::End);
@@ -3178,7 +3219,11 @@ void EditorTests::dependencyGraphExtensionShowsGraph()
         return copyFn(QJsonDocument(hostWindow->symbolsForExtension(QString::fromUtf8(p.data, qsizetype(p.size)))).toJson(QJsonDocument::Compact), b, c);
     };
     api.list_project_files = [](void *, char *b, size_t c) -> size_t {
-        return copyFn(QJsonDocument(QJsonArray::fromStringList(hostWindow->projectFilesForExtension())).toJson(QJsonDocument::Compact), b, c);
+        QStringList files = hostWindow->projectFilesForExtension();
+        // The same files again, spelled differently (as a project scan and an editor can disagree).
+        const QStringList original = files;
+        for (const QString &file : original) files.push_back(QDir::toNativeSeparators(file).toUpper().replace(QLatin1Char('\\'), QLatin1Char('/')));
+        return copyFn(QJsonDocument(QJsonArray::fromStringList(files)).toJson(QJsonDocument::Compact), b, c);
     };
     api.read_project_file = [](void *, NsStringView p, char *b, size_t c) -> size_t {
         return copyFn(hostWindow->projectFileText(QString::fromUtf8(p.data, qsizetype(p.size))).toUtf8(), b, c);
@@ -3191,6 +3236,7 @@ void EditorTests::dependencyGraphExtensionShowsGraph()
     };
     QCOMPARE(descriptor->activate(descriptor->extension_context, &api, nullptr), 0);
     QCOMPARE(captured.viewId, QByteArray("dependency.graph"));
+    QCOMPARE(captured.view.default_location, uint32_t(NS_VIEW_LOCATION_EDITOR));
     QCOMPARE(captured.commandId, QByteArray("dev.nativestudio.dependency_graph.show"));
 
     QWidget parent;
@@ -3211,6 +3257,54 @@ void EditorTests::dependencyGraphExtensionShowsGraph()
     QVERIFY2(status->text().contains(QStringLiteral("3 symbols, 3 links")), qPrintable(status->text()));
     QVERIFY2(status->text().contains(QStringLiteral("showing 3 nodes, 2 links")), qPrintable(status->text()));
     QVERIFY(created->grab().toImage().width() > 0);
+
+    // The graph starts fitted to the view, follows resizes, and stops following once the user zooms.
+    const QRectF visibleScene = view->mapToScene(view->viewport()->rect()).boundingRect();
+    QVERIFY(visibleScene.contains(view->scene()->itemsBoundingRect()));
+    const double fitted = view->transform().m11();
+    created->findChild<QPushButton *>(QStringLiteral("dependencyGraphZoomIn"))->click();
+    QVERIFY(view->transform().m11() > fitted * 1.2);
+    QWheelEvent wheel(QPointF(view->viewport()->rect().center()), QPointF(), QPoint(), QPoint(0, -120),
+                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    const double beforeWheel = view->transform().m11();
+    QApplication::sendEvent(view->viewport(), &wheel);
+    QVERIFY(view->transform().m11() < beforeWheel);                              // wheel down zooms out
+    created->resize(1200, 700);
+    QVERIFY(qFuzzyCompare(view->transform().m11() / beforeWheel, view->transform().m11() / beforeWheel));
+    created->findChild<QPushButton *>(QStringLiteral("dependencyGraphFit"))->click();
+    QVERIFY(qAbs(view->transform().m11() - fitted) / fitted < 0.6);
+    const double afterFit = view->transform().m11();
+    created->resize(700, 400);
+    QTRY_VERIFY(view->transform().m11() < afterFit);                             // refits when resized
+
+    // Dragging pans the view (from empty space and from a node), even while the graph is fitted,
+    // and a drag that starts on a node is not a click on it.
+    const auto panBy = [&](QPoint from, QPoint to) {
+        const int h = view->horizontalScrollBar()->value();
+        const int v = view->verticalScrollBar()->value();
+        QTest::mousePress(view->viewport(), Qt::LeftButton, Qt::NoModifier, from);
+        QTest::mouseMove(view->viewport(), from + (to - from) / 2);
+        QTest::mouseMove(view->viewport(), to);
+        QTest::mouseRelease(view->viewport(), Qt::LeftButton, Qt::NoModifier, to);
+        return view->horizontalScrollBar()->value() != h || view->verticalScrollBar()->value() != v;
+    };
+    revealed.clear();
+    QVERIFY(panBy(QPoint(20, view->viewport()->height() - 20), QPoint(120, view->viewport()->height() - 70)));
+    QGraphicsItem *firstNode = nullptr;
+    for (QGraphicsItem *item : view->scene()->items())
+        if (item->toolTip().startsWith(QStringLiteral("function cube"))) firstNode = item;
+    QVERIFY(firstNode != nullptr);
+    const QPoint onNode = view->mapFromScene(firstNode->sceneBoundingRect().center());
+    QVERIFY(panBy(onNode, onNode + QPoint(-60, 40)));
+    QVERIFY2(revealed.isEmpty(), "dragging a node must not reveal it");
+    // Zoom keeps the point under the cursor where it was.
+    const QPoint anchorPoint(view->viewport()->width() / 3, view->viewport()->height() / 3);
+    const QPointF sceneBefore = view->mapToScene(anchorPoint);
+    QWheelEvent zoomWheel(QPointF(anchorPoint), QPointF(), QPoint(), QPoint(0, 120),
+                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(view->viewport(), &zoomWheel);
+    QVERIFY(QLineF(view->mapToScene(anchorPoint), sceneBefore).length() < 3.0);
+    created->findChild<QPushButton *>(QStringLiteral("dependencyGraphFit"))->click();
 
     // Direction and depth controls redraw: cube uses square (1 link) and is used by total (1 link).
     auto *direction = created->findChild<QComboBox *>(QStringLiteral("dependencyGraphDirection"));
@@ -3233,6 +3327,19 @@ void EditorTests::dependencyGraphExtensionShowsGraph()
     QVERIFY(back->isEnabled());
     back->click();
     QVERIFY(title->text().contains(QStringLiteral("cube")));
+
+    QTabWidget *editorTabs = nullptr;
+    for (QTabWidget *tabs : window.findChildren<QTabWidget *>())
+        if (tabs->indexOf(activeEditorOf(window)) >= 0) editorTabs = tabs;
+    QVERIFY(editorTabs != nullptr);
+    editorTabs->setCurrentIndex(editorTabs->addTab(new QLabel(QStringLiteral("docked view")), QStringLiteral("VIEW")));
+    QCOMPARE(QFileInfo(window.activeFilePath()).fileName(), QStringLiteral("shapes.cpp"));
+    int dockedLine = 0, dockedColumn = 0;
+    QVERIFY(window.activeCursor(&dockedLine, &dockedColumn));
+    QCOMPARE(dockedLine, 6);
+    captured.command.callback(captured.command.user_data, nullptr);
+    QVERIFY2(title->text().contains(QStringLiteral("cube")), qPrintable(title->text()));
+    editorTabs->setCurrentIndex(0);
 
     // Outside any function the view says so instead of drawing a stale graph.
     activeEditorOf(window)->setTextCursor(QTextCursor(activeEditorOf(window)->document()->findBlockByNumber(3)));

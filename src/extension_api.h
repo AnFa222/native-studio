@@ -92,7 +92,8 @@ typedef struct NsSettingsPageSpec {
 typedef enum NsViewLocation {
     NS_VIEW_LOCATION_LEFT = 1,
     NS_VIEW_LOCATION_RIGHT = 2,
-    NS_VIEW_LOCATION_BOTTOM = 3
+    NS_VIEW_LOCATION_BOTTOM = 3,
+    NS_VIEW_LOCATION_EDITOR = 4   /* opens as a tab in the large editor area */
 } NsViewLocation;
 
 /*

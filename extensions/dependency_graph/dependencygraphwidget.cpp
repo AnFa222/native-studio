@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QMap>
+#include <QSet>
 #include <QFontMetrics>
 #include <QGraphicsPathItem>
 #include <QGraphicsPolygonItem>
@@ -22,6 +23,9 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QVBoxLayout>
+#include <QResizeEvent>
+#include <QScrollBar>
+#include <QTimer>
 #include <QWheelEvent>
 
 #include <cmath>
@@ -62,6 +66,7 @@ public:
     void addEdge(EdgeItem *edge) { m_edges.push_back(edge); }
     std::function<void(int)> onClick;
     std::function<void(int)> onOpen;
+    std::function<bool()> wasDragged;
 
     void paint(QPainter *painter, const QStyleOptionGraphicsItem *, QWidget *) override
     {
@@ -93,7 +98,12 @@ protected:
     void hoverLeaveEvent(QGraphicsSceneHoverEvent *) override { setHover(false); }
     void mousePressEvent(QGraphicsSceneMouseEvent *event) override
     {
-        if (event->button() == Qt::LeftButton) { event->accept(); if (onClick) onClick(m_id); }
+        if (event->button() == Qt::LeftButton) event->accept(); else event->ignore();
+    }
+    void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override
+    {
+        // A drag that started on a node pans the view; only a real click reveals the symbol.
+        if (event->button() == Qt::LeftButton && !(wasDragged && wasDragged()) && onClick) onClick(m_id);
     }
     void mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) override
     {
@@ -153,15 +163,81 @@ class GraphView final : public QGraphicsView
 {
 public:
     using QGraphicsView::QGraphicsView;
+    std::function<void()> onUserZoom;
+    std::function<void()> onResized;
+
+    [[nodiscard]] bool dragged() const { return m_dragged; }
+
+    void zoomBy(double factor, const QPoint &anchor)
+    {
+        const double next = transform().m11() * factor;
+        if (next < 0.03 || next > 8.0) return;
+        const QPointF before = mapToScene(anchor);
+        scale(factor, factor);
+        const QPointF after = mapToScene(anchor);
+        translate(after.x() - before.x(), after.y() - before.y());   // keep the point under the cursor
+        if (onUserZoom) onUserZoom();
+    }
+    void zoomBy(double factor) { zoomBy(factor, viewport()->rect().center()); }
 
 protected:
     void wheelEvent(QWheelEvent *event) override
     {
-        const double factor = event->angleDelta().y() > 0 ? 1.15 : 1 / 1.15;
-        const double next = transform().m11() * factor;
-        if (next < 0.15 || next > 4.0) return;
-        scale(factor, factor);
+        const int delta = event->angleDelta().y();
+        if (delta == 0) { event->ignore(); return; }
+        zoomBy(std::pow(1.0015, delta), event->position().toPoint());
+        event->accept();
     }
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        m_dragged = false;
+        if (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton) {
+            m_pressed = true;
+            m_pressPosition = event->pos();
+            m_last = event->pos();
+        }
+        QGraphicsView::mousePressEvent(event);
+    }
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (m_pressed) {
+            if (!m_dragged && (event->pos() - m_pressPosition).manhattanLength() > 5) {
+                m_dragged = true;
+                viewport()->setCursor(Qt::ClosedHandCursor);
+            }
+            if (m_dragged) {
+                // The scene rect is padded, so panning works at any zoom, fitted or not.
+                const QPoint delta = event->pos() - m_last;
+                horizontalScrollBar()->setValue(horizontalScrollBar()->value() - delta.x());
+                verticalScrollBar()->setValue(verticalScrollBar()->value() - delta.y());
+                m_last = event->pos();
+                if (onUserZoom) onUserZoom();
+                event->accept();
+                return;
+            }
+        }
+        QGraphicsView::mouseMoveEvent(event);
+    }
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        const bool wasDrag = m_dragged;
+        m_pressed = false;
+        viewport()->unsetCursor();
+        QGraphicsView::mouseReleaseEvent(event);   // nodes decide on a click using dragged()
+        if (wasDrag) QTimer::singleShot(0, this, [this] { m_dragged = false; });
+        else m_dragged = false;
+    }
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QGraphicsView::resizeEvent(event);
+        if (onResized) onResized();
+    }
+
+private:
+    bool m_pressed = false;
+    bool m_dragged = false;
+    QPoint m_pressPosition;
+    QPoint m_last;
 };
 
 QString shortFile(const QString &path)
@@ -201,8 +277,21 @@ DependencyGraphWidget::DependencyGraphWidget(QWidget *parent)
     refresh->setObjectName(QStringLiteral("dependencyGraphRefresh"));
     auto *exportButton = new QPushButton(tr("Export PNG…"), this);
     exportButton->setObjectName(QStringLiteral("dependencyGraphExport"));
+    const auto makeZoomButton = [this](const QString &text, const QString &name, const QString &tip) {
+        auto *button = new QPushButton(text, this);
+        button->setObjectName(name);
+        button->setToolTip(tip);
+        button->setFixedWidth(text.size() > 1 ? 52 : 34);
+        return button;
+    };
+    auto *zoomOut = makeZoomButton(QStringLiteral("−"), QStringLiteral("dependencyGraphZoomOut"), tr("Zoom out (mouse wheel)"));
+    auto *zoomIn = makeZoomButton(QStringLiteral("+"), QStringLiteral("dependencyGraphZoomIn"), tr("Zoom in (mouse wheel)"));
+    auto *fitButton = makeZoomButton(tr("Fit"), QStringLiteral("dependencyGraphFit"), tr("Fit the whole graph in the view"));
     bar->addWidget(m_back);
     bar->addWidget(m_title, 1);
+    bar->addWidget(zoomOut);
+    bar->addWidget(zoomIn);
+    bar->addWidget(fitButton);
     bar->addWidget(m_direction);
     bar->addWidget(m_depth);
     bar->addWidget(refresh);
@@ -210,13 +299,22 @@ DependencyGraphWidget::DependencyGraphWidget(QWidget *parent)
     layout->addLayout(bar);
     m_view->setObjectName(QStringLiteral("dependencyGraphView"));
     m_view->setRenderHint(QPainter::Antialiasing, true);
-    m_view->setDragMode(QGraphicsView::ScrollHandDrag);
-    m_view->setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
+    m_view->setDragMode(QGraphicsView::NoDrag);
+    m_view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_view->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_view->setTransformationAnchor(QGraphicsView::NoAnchor);
+    m_view->setResizeAnchor(QGraphicsView::NoAnchor);
     m_view->setFrameShape(QFrame::NoFrame);
     layout->addWidget(m_view, 1);
     m_status->setObjectName(QStringLiteral("dependencyGraphStatus"));
     layout->addWidget(m_status);
 
+    auto *graphView = static_cast<GraphView *>(m_view);
+    graphView->onUserZoom = [this] { m_autoFit = false; };
+    graphView->onResized = [this] { if (m_autoFit) fitGraph(); };
+    connect(zoomOut, &QPushButton::clicked, this, [graphView] { graphView->zoomBy(1 / 1.25); });
+    connect(zoomIn, &QPushButton::clicked, this, [graphView] { graphView->zoomBy(1.25); });
+    connect(fitButton, &QPushButton::clicked, this, [this] { m_autoFit = true; fitGraph(); });
     connect(m_direction, &QComboBox::currentIndexChanged, this, [this] { redraw(); });
     connect(m_depth, &QSpinBox::valueChanged, this, [this] { redraw(); });
     connect(m_back, &QPushButton::clicked, this, [this] { goBack(); });
@@ -247,10 +345,28 @@ void DependencyGraphWidget::rebuildIndex()
     if (!m_host.projectFiles || !m_host.readFile || !m_host.symbolsJson) return;
     m_status->setText(tr("Indexing project…"));
     QCoreApplication::processEvents();
-    QStringList paths = m_host.projectFiles();
-    // The active file may live outside the scanned set (or have unsaved edits): always include it.
+    // The same file can be spelled differently (separators, drive-letter case): index each once.
+    const auto keyOf = [](const QString &path) {
+        QString key = QDir::cleanPath(path);
+#ifdef Q_OS_WIN
+        key = key.toLower();
+#endif
+        return key;
+    };
+    QStringList paths;
+    QSet<QString> seen;
     const QString active = m_host.activePath ? m_host.activePath() : QString{};
-    if (!active.isEmpty() && !paths.contains(active)) paths.push_back(active);
+    // The active file may live outside the scanned set (or have unsaved edits): always include it,
+    // spelled as the editor spells it so the cursor lookup matches.
+    if (!active.isEmpty()) {
+        paths.push_back(active);
+        seen.insert(keyOf(active));
+    }
+    for (const QString &path : m_host.projectFiles()) {
+        if (seen.contains(keyOf(path))) continue;
+        seen.insert(keyOf(path));
+        paths.push_back(path);
+    }
     QList<DependencyAnalyzer::SourceFile> files;
     int counter = 0;
     for (const QString &path : std::as_const(paths)) {
@@ -351,6 +467,7 @@ void DependencyGraphWidget::redraw()
                 if (m_host.reveal) m_host.reveal(s.file, s.line);
             };
             item->onOpen = [this](int target) { focusOnSymbol(target); };
+            item->wasDragged = [this] { return static_cast<GraphView *>(m_view)->dragged(); };
             m_scene->addItem(item);
             items.insert(id, item);
         }
@@ -395,11 +512,8 @@ void DependencyGraphWidget::redraw()
 
     m_shownNodes = static_cast<int>(graph.nodes.size());
     m_shownEdges = static_cast<int>(graph.edges.size());
-    m_scene->setSceneRect(m_scene->itemsBoundingRect().adjusted(-60, -60, 60, 60));
-    m_view->resetTransform();
-    m_view->fitInView(m_scene->sceneRect(), Qt::KeepAspectRatio);
-    if (m_view->transform().m11() > 1.0) m_view->resetTransform();
-    m_view->centerOn(items.value(m_focus));
+    m_autoFit = true;
+    fitGraph();
     m_status->setText(tr("%1 symbols, %2 links in project  ·  showing %3 nodes, %4 links%5")
                           .arg(m_index.symbols.size()).arg(m_index.linkCount).arg(m_shownNodes).arg(m_shownEdges)
                           .arg(graph.truncated ? tr("  (truncated)") : QString{}));
@@ -419,4 +533,21 @@ void DependencyGraphWidget::exportImage()
     m_scene->render(&painter, QRectF(), rect);
     painter.end();
     image.save(path);
+}
+
+void DependencyGraphWidget::fitGraph()
+{
+    if (m_scene->items().isEmpty()) return;
+    const QRectF content = m_scene->itemsBoundingRect().adjusted(-60, -60, 60, 60);
+    // Generous padding keeps panning possible whatever the zoom; fitting uses the content only.
+    m_scene->setSceneRect(content.adjusted(-content.width() * 2, -content.height() * 2,
+                                           content.width() * 2, content.height() * 2));
+    m_view->resetTransform();
+    m_view->fitInView(content, Qt::KeepAspectRatio);
+    // Small graphs are not blown up past 1.5x.
+    if (m_view->transform().m11() > 1.5) {
+        m_view->resetTransform();
+        m_view->scale(1.5, 1.5);
+        m_view->centerOn(content.center());
+    }
 }
