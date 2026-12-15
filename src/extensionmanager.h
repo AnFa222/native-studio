@@ -1,8 +1,11 @@
 #pragma once
 
 #include "extension_api.h"
+#include "extensiondecoration.h"
 
+#include <QHash>
 #include <QObject>
+#include <QPointer>
 #include <QStringList>
 
 #include <memory>
@@ -60,6 +63,11 @@ public:
 
     // The running Native Studio version (e.g. "0.25.0").
     [[nodiscard]] static QString hostVersion();
+    // Plain-language meaning of a manifest permission, e.g. "Read the text of the open document". Unknown
+    // permissions are returned as written.
+    [[nodiscard]] static QString describePermission(const QString &permission);
+    // One line per permission: "Plain description (permission.id)".
+    [[nodiscard]] static QStringList describePermissions(const QStringList &permissions);
     int loadExtensions(const QString &directory, bool bundled = false);
     int loadDefaultExtensions();
     void loadDefaultExtensionsAsync();
@@ -75,6 +83,21 @@ public:
     [[nodiscard]] QList<ExtensionSettingsPageInfo> createSettingsPages(QWidget *parent) const;
     void notifyDocumentWillSave();
     void notifyBreakpointsChanged(const QString &filePath);
+    // Opened / saved / closed / active-document / project / changed events (NS_EVENT_*).
+    void notifyEvent(uint32_t eventType, const QString &path, const QString &text = {},
+                     const QString &projectRoot = {});
+    // Runs a registered command by id (false when there is none).
+    bool runCommand(const QString &commandId);
+    // Marks extensions put on `path`, all extensions merged.
+    [[nodiscard]] QList<ExtensionDecoration> decorationsFor(const QString &path) const;
+    // Answers from extension providers (empty / false when none answers).
+    [[nodiscard]] QStringList providerCompletions(const QString &path, const QString &text, int line,
+                                                  int column, const QString &word) const;
+    [[nodiscard]] QString providerHover(const QString &path, const QString &text, int line, int column,
+                                        const QString &word) const;
+    [[nodiscard]] bool providerDefinition(const QString &path, const QString &text, int line, int column,
+                                          const QString &word, QString *targetPath, int *targetLine,
+                                          int *targetColumn) const;
     bool importExtension(const QString &manifestPath, QString *error = nullptr,
                          bool *restartRequired = nullptr);
     bool setExtensionEnabled(const QString &id, bool enabled, QString *error = nullptr);
@@ -85,6 +108,7 @@ public:
 signals:
     void extensionLoaded(const QString &extensionId);
     void loadingFinished(int loadedCount);
+    void editorDecorationsChanged(const QString &path);
 
 private:
     struct LoadedExtension;
@@ -92,6 +116,8 @@ private:
     struct RegisteredEvent;
     struct RegisteredSettingsPage;
     struct RegisteredView;
+    struct RegisteredProvider;
+    struct Contribution;
     struct PendingManifest {
         QString filePath;
         bool bundled = false;
@@ -121,6 +147,11 @@ private:
     void removeEvents(LoadedExtension *owner);
     void removeSettingsPages(LoadedExtension *owner);
     void removeViews(LoadedExtension *owner);
+    void removeContributions(LoadedExtension *owner);
+    [[nodiscard]] static QString normalizedPath(const QString &path);
+    [[nodiscard]] RegisteredCommand *findCommand(const LoadedExtension *owner, const QString &id) const;
+    [[nodiscard]] QStringList callProviders(uint32_t kind, const QString &path, const QString &text, int line,
+                                            int column, const QString &word, bool firstOnly) const;
     [[nodiscard]] QString extensionSetting(LoadedExtension *owner, const QString &key) const;
     [[nodiscard]] bool hasPermission(const LoadedExtension *owner, const QString &permission) const;
     [[nodiscard]] QMenu *commandMenu(const QString &category);
@@ -161,6 +192,20 @@ private:
                                           const NsFileDecoration *decorations,
                                           size_t decorationCount);
 
+    static int32_t hostSetEditorDecorations(void *hostContext, NsExtensionHandle extension, NsStringView path,
+                                            const NsEditorDecoration *decorations, size_t count);
+    static int32_t hostAddMenuAction(void *hostContext, NsExtensionHandle extension, NsStringView menu,
+                                     NsStringView title, NsStringView commandId);
+    static int32_t hostAddToolbarAction(void *hostContext, NsExtensionHandle extension, NsStringView title,
+                                        NsStringView tooltip, NsStringView commandId);
+    static int32_t hostSetStatusItem(void *hostContext, NsExtensionHandle extension, NsStringView id,
+                                     NsStringView text, NsStringView tooltip, NsStringView commandId);
+    static int32_t hostWriteProjectFile(void *hostContext, NsStringView path, NsStringView text);
+    static int32_t hostRegisterProvider(void *hostContext, NsExtensionHandle extension, uint32_t kind,
+                                        NsProviderCallback callback, void *userData);
+    static int32_t hostTerminalSend(void *hostContext, NsStringView line);
+    static size_t hostTerminalRead(void *hostContext, char *buffer, size_t capacity);
+
     MainWindow *m_window = nullptr;
     QMenu *m_extensionsMenu = nullptr;
     NsHostApi m_hostApi{};
@@ -169,6 +214,10 @@ private:
     std::vector<std::unique_ptr<RegisteredEvent>> m_events;
     std::vector<std::unique_ptr<RegisteredSettingsPage>> m_settingsPages;
     std::vector<std::unique_ptr<RegisteredView>> m_views;
+    std::vector<std::unique_ptr<RegisteredProvider>> m_providers;
+    std::vector<std::unique_ptr<Contribution>> m_contributions;
+    // owner extension id -> normalised file path -> marks
+    QHash<QString, QHash<QString, QList<ExtensionDecoration>>> m_decorations;
     QList<PendingManifest> m_pendingManifests;
     int m_asyncLoadedCount = 0;
     bool m_asyncLoading = false;

@@ -30,6 +30,7 @@
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -87,6 +88,21 @@ struct ExtensionManager::RegisteredEvent
     uint32_t type = 0;
     NsEventCallback callback = nullptr;
     void *userData = nullptr;
+};
+
+struct ExtensionManager::RegisteredProvider
+{
+    LoadedExtension *owner = nullptr;
+    uint32_t kind = 0;
+    NsProviderCallback callback = nullptr;
+    void *userData = nullptr;
+};
+
+struct ExtensionManager::Contribution      // a menu item, tool bar button or status item an extension added
+{
+    LoadedExtension *owner = nullptr;
+    QPointer<QObject> object;
+    QString key;
 };
 
 struct ExtensionManager::RegisteredSettingsPage
@@ -151,6 +167,14 @@ ExtensionManager::ExtensionManager(MainWindow *window, QMenu *extensionsMenu, QO
     m_hostApi.get_document_symbols = &ExtensionManager::hostGetDocumentSymbols;
     m_hostApi.list_project_files = &ExtensionManager::hostListProjectFiles;
     m_hostApi.read_project_file = &ExtensionManager::hostReadProjectFile;
+    m_hostApi.set_editor_decorations = &ExtensionManager::hostSetEditorDecorations;
+    m_hostApi.add_menu_action = &ExtensionManager::hostAddMenuAction;
+    m_hostApi.add_toolbar_action = &ExtensionManager::hostAddToolbarAction;
+    m_hostApi.set_status_item = &ExtensionManager::hostSetStatusItem;
+    m_hostApi.write_project_file = &ExtensionManager::hostWriteProjectFile;
+    m_hostApi.register_provider = &ExtensionManager::hostRegisterProvider;
+    m_hostApi.terminal_send = &ExtensionManager::hostTerminalSend;
+    m_hostApi.terminal_read = &ExtensionManager::hostTerminalRead;
 }
 
 ExtensionManager::~ExtensionManager()
@@ -241,7 +265,10 @@ bool ExtensionManager::readManifest(const QString &path, bool bundled,
         QStringLiteral("editor.write"), QStringLiteral("editor.events"),
         QStringLiteral("filesystem.read"), QStringLiteral("process.execute"),
         QStringLiteral("settings"), QStringLiteral("ui.views"),
-        QStringLiteral("ui.filedecorations"), QStringLiteral("editor.debug")
+        QStringLiteral("ui.filedecorations"), QStringLiteral("editor.debug"),
+        QStringLiteral("editor.decorate"), QStringLiteral("ui.menus"), QStringLiteral("ui.statusbar"),
+        QStringLiteral("filesystem.write"), QStringLiteral("editor.providers"),
+        QStringLiteral("terminal.write"), QStringLiteral("terminal.read")
     };
     const QJsonValue permissionValue = object.value(QStringLiteral("permissions"));
     if (!permissionValue.isUndefined() && !permissionValue.isArray()) {
@@ -416,6 +443,7 @@ bool ExtensionManager::loadManifest(const QString &manifestPath, bool bundled)
         removeEvents(handle);
         removeSettingsPages(handle);
         removeViews(handle);
+        removeContributions(handle);
         if (descriptor->deactivate) {
             try {
                 descriptor->deactivate(descriptor->extension_context);
@@ -519,6 +547,7 @@ void ExtensionManager::shutdown()
         removeEvents(extension);
         removeSettingsPages(extension);
         removeViews(extension);
+        removeContributions(extension);
         if (extension->descriptor && extension->descriptor->deactivate) {
             try {
                 extension->descriptor->deactivate(extension->descriptor->extension_context);
@@ -708,6 +737,7 @@ bool ExtensionManager::removeExtension(const QString &id, QString *error)
         removeEvents(owner);
         removeSettingsPages(owner);
         removeViews(owner);
+        removeContributions(owner);
         if (owner->descriptor && owner->descriptor->deactivate) {
             try {
                 owner->descriptor->deactivate(owner->descriptor->extension_context);
@@ -826,6 +856,7 @@ QWidget *ExtensionManager::createView(const QString &viewId, QWidget *parent,
 
 void ExtensionManager::notifyProjectChanged(const QString &projectRoot)
 {
+    notifyEvent(NS_EVENT_PROJECT_CHANGED, {}, {}, projectRoot);
     const QByteArray root = projectRoot.toUtf8();
     for (const auto &view : m_views) {
         if (!view->widget || !view->projectChanged) continue;
@@ -951,7 +982,8 @@ void ExtensionManager::notifyDocumentWillSave()
             sizeof(NsEventContext),
             NS_EVENT_DOCUMENT_WILL_SAVE,
             {activeFile.constData(), static_cast<size_t>(activeFile.size())},
-            {documentText.constData(), static_cast<size_t>(documentText.size())}
+            {documentText.constData(), static_cast<size_t>(documentText.size())},
+            {nullptr, 0}
         };
         try {
             listener->callback(listener->userData, &context);
@@ -1017,7 +1049,7 @@ bool ExtensionManager::registerEvent(LoadedExtension *owner, uint32_t eventType,
                                      NsEventCallback callback, void *userData)
 {
     if (!owner || !callback
-        || (eventType != NS_EVENT_DOCUMENT_WILL_SAVE && eventType != NS_EVENT_BREAKPOINTS_CHANGED))
+        || eventType < NS_EVENT_DOCUMENT_WILL_SAVE || eventType > NS_EVENT_DOCUMENT_CHANGED)
         return false;
     auto listener = std::make_unique<RegisteredEvent>();
     listener->owner = owner;
@@ -1467,6 +1499,7 @@ void ExtensionManager::notifyBreakpointsChanged(const QString &filePath)
             sizeof(NsEventContext),
             NS_EVENT_BREAKPOINTS_CHANGED,
             {file.constData(), static_cast<size_t>(file.size())},
+            {nullptr, 0},
             {nullptr, 0}
         };
         try {
@@ -1558,4 +1591,355 @@ int32_t ExtensionManager::hostSetFileDecorations(
     }
     manager->m_window->setExtensionFileDecorations(owner->info.id, converted);
     return 1;
+}
+
+// ---- editor decorations, menus, status items, providers, terminal, events (API added in 0.26) -------
+
+QString ExtensionManager::describePermission(const QString &permission)
+{
+    static const QHash<QString, QString> meaning{
+        {QStringLiteral("ui.commands"), QObject::tr("Add commands to the Command Palette and menus")},
+        {QStringLiteral("ui.views"), QObject::tr("Show its own panels and tabs")},
+        {QStringLiteral("ui.menus"), QObject::tr("Add items to menus and the tool bar")},
+        {QStringLiteral("ui.statusbar"), QObject::tr("Show items in the status bar")},
+        {QStringLiteral("ui.filedecorations"), QObject::tr("Mark files in the Explorer (modified, new, ...)")},
+        {QStringLiteral("editor.read"), QObject::tr("Read the open document, cursor and symbols")},
+        {QStringLiteral("editor.write"), QObject::tr("Change the text of the open document")},
+        {QStringLiteral("editor.events"), QObject::tr("Be told when files are opened, saved, closed or edited")},
+        {QStringLiteral("editor.debug"), QObject::tr("Read and set breakpoints and the debugger's current line")},
+        {QStringLiteral("editor.decorate"), QObject::tr("Draw marks in the editor (gutter bars, underlines, notes)")},
+        {QStringLiteral("editor.providers"), QObject::tr("Offer completion, hover text and go-to-definition (sees the document)")},
+        {QStringLiteral("filesystem.read"), QObject::tr("Open files and read any file in the project")},
+        {QStringLiteral("filesystem.write"), QObject::tr("Create and overwrite files in the project")},
+        {QStringLiteral("process.execute"), QObject::tr("Run programs on your computer")},
+        {QStringLiteral("terminal.write"), QObject::tr("Type and run commands in the terminal")},
+        {QStringLiteral("terminal.read"), QObject::tr("Read what the terminal printed")},
+        {QStringLiteral("settings"), QObject::tr("Have its own settings page")},
+    };
+    const QString key = permission.trimmed().toLower();
+    return meaning.value(key, permission.trimmed());
+}
+
+QStringList ExtensionManager::describePermissions(const QStringList &permissions)
+{
+    QStringList lines;
+    for (const QString &permission : permissions) {
+        const QString text = describePermission(permission);
+        lines.push_back(text.compare(permission.trimmed(), Qt::CaseInsensitive) == 0
+                            ? text : QStringLiteral("%1 (%2)").arg(text, permission.trimmed()));
+    }
+    return lines;
+}
+
+QString ExtensionManager::normalizedPath(const QString &path)
+{
+    const QString clean = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+#ifdef Q_OS_WIN
+    return clean.toLower();
+#else
+    return clean;
+#endif
+}
+
+ExtensionManager::RegisteredCommand *ExtensionManager::findCommand(const LoadedExtension *owner,
+                                                                  const QString &id) const
+{
+    for (const auto &command : m_commands)
+        if (command->owner == owner && command->id == id) return command.get();
+    return nullptr;
+}
+
+bool ExtensionManager::runCommand(const QString &commandId)
+{
+    for (const auto &command : m_commands) {
+        if (command->id != commandId) continue;
+        triggerCommand(command.get());
+        return true;
+    }
+    return false;
+}
+
+void ExtensionManager::removeContributions(LoadedExtension *owner)
+{
+    for (auto &contribution : m_contributions)
+        if (contribution->owner == owner && contribution->object) delete contribution->object.data();
+    m_contributions.erase(std::remove_if(m_contributions.begin(), m_contributions.end(),
+        [owner](const auto &contribution) { return contribution->owner == owner; }), m_contributions.end());
+    m_providers.erase(std::remove_if(m_providers.begin(), m_providers.end(),
+        [owner](const auto &provider) { return provider->owner == owner; }), m_providers.end());
+    const auto marked = m_decorations.take(owner->info.id);
+    for (auto it = marked.constBegin(); it != marked.constEnd(); ++it) emit editorDecorationsChanged(it.key());
+}
+
+QList<ExtensionDecoration> ExtensionManager::decorationsFor(const QString &path) const
+{
+    QList<ExtensionDecoration> merged;
+    const QString key = normalizedPath(path);
+    for (auto owner = m_decorations.constBegin(); owner != m_decorations.constEnd(); ++owner)
+        merged += owner.value().value(key);
+    return merged;
+}
+
+int32_t ExtensionManager::hostSetEditorDecorations(void *hostContext, NsExtensionHandle extension,
+                                                   NsStringView path, const NsEditorDecoration *decorations,
+                                                   size_t count)
+{
+    auto *contextOwner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = contextOwner ? contextOwner->manager : nullptr;
+    auto *owner = static_cast<LoadedExtension *>(extension);
+    if (!manager || manager->m_shuttingDown || owner != contextOwner || count > 20000
+        || (count > 0 && !decorations) || !manager->hasPermission(owner, QStringLiteral("editor.decorate")))
+        return 0;
+    const QString file = fromView(path).trimmed();
+    if (file.isEmpty()) return 0;
+    QList<ExtensionDecoration> converted;
+    converted.reserve(static_cast<qsizetype>(count));
+    for (size_t index = 0; index < count; ++index) {
+        const NsEditorDecoration &source = decorations[index];
+        const size_t required = offsetof(NsEditorDecoration, color) + sizeof(source.color);
+        if (source.struct_size < required || source.kind < NS_DECORATION_GUTTER_BAR
+            || source.kind > NS_DECORATION_UNDERLINE || source.line == 0) return 0;
+        ExtensionDecoration mark;
+        mark.kind = static_cast<int>(source.kind);
+        mark.line = static_cast<int>(source.line);
+        mark.column = static_cast<int>(qMax<uint32_t>(1, source.column));
+        mark.endLine = static_cast<int>(source.end_line);
+        mark.endColumn = static_cast<int>(source.end_column);
+        mark.color = QColor::fromRgba(source.color);
+        if (!mark.color.isValid() || source.color == 0) mark.color = QColor(QStringLiteral("#d29922"));
+        if (source.struct_size >= offsetof(NsEditorDecoration, tooltip) + sizeof(source.tooltip)) {
+            mark.text = fromView(source.text);
+            mark.tooltip = fromView(source.tooltip);
+        }
+        converted.push_back(mark);
+    }
+    auto &perFile = manager->m_decorations[owner->info.id];
+    const QString key = normalizedPath(file);
+    if (converted.isEmpty()) perFile.remove(key);
+    else perFile.insert(key, converted);
+    emit manager->editorDecorationsChanged(file);
+    return 1;
+}
+
+int32_t ExtensionManager::hostAddMenuAction(void *hostContext, NsExtensionHandle extension, NsStringView menu,
+                                            NsStringView title, NsStringView commandId)
+{
+    auto *contextOwner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = contextOwner ? contextOwner->manager : nullptr;
+    auto *owner = static_cast<LoadedExtension *>(extension);
+    if (!manager || !manager->m_window || manager->m_shuttingDown || owner != contextOwner
+        || !manager->hasPermission(owner, QStringLiteral("ui.menus"))) return 0;
+    const QString menuTitle = fromView(menu).trimmed();
+    const QString actionTitle = fromView(title).trimmed();
+    const QString command = fromView(commandId).trimmed();
+    if (menuTitle.isEmpty() || actionTitle.isEmpty() || !manager->findCommand(owner, command)) return 0;
+    QObject *action = manager->m_window->addExtensionMenuAction(menuTitle, actionTitle, [manager, command] {
+        manager->runCommand(command);
+    });
+    if (!action) return 0;
+    auto contribution = std::make_unique<Contribution>();
+    contribution->owner = owner;
+    contribution->object = action;
+    manager->m_contributions.push_back(std::move(contribution));
+    return 1;
+}
+
+int32_t ExtensionManager::hostAddToolbarAction(void *hostContext, NsExtensionHandle extension, NsStringView title,
+                                               NsStringView tooltip, NsStringView commandId)
+{
+    auto *contextOwner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = contextOwner ? contextOwner->manager : nullptr;
+    auto *owner = static_cast<LoadedExtension *>(extension);
+    if (!manager || !manager->m_window || manager->m_shuttingDown || owner != contextOwner
+        || !manager->hasPermission(owner, QStringLiteral("ui.menus"))) return 0;
+    const QString actionTitle = fromView(title).trimmed();
+    const QString command = fromView(commandId).trimmed();
+    if (actionTitle.isEmpty() || !manager->findCommand(owner, command)) return 0;
+    QObject *action = manager->m_window->addExtensionToolbarAction(actionTitle, fromView(tooltip), [manager, command] {
+        manager->runCommand(command);
+    });
+    if (!action) return 0;
+    auto contribution = std::make_unique<Contribution>();
+    contribution->owner = owner;
+    contribution->object = action;
+    manager->m_contributions.push_back(std::move(contribution));
+    return 1;
+}
+
+int32_t ExtensionManager::hostSetStatusItem(void *hostContext, NsExtensionHandle extension, NsStringView id,
+                                            NsStringView text, NsStringView tooltip, NsStringView commandId)
+{
+    auto *contextOwner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = contextOwner ? contextOwner->manager : nullptr;
+    auto *owner = static_cast<LoadedExtension *>(extension);
+    if (!manager || !manager->m_window || manager->m_shuttingDown || owner != contextOwner
+        || !manager->hasPermission(owner, QStringLiteral("ui.statusBar"))) return 0;
+    const QString itemId = fromView(id).trimmed();
+    if (itemId.isEmpty()) return 0;
+    const QString key = owner->info.id + QLatin1Char('/') + itemId;
+    const QString label = fromView(text);
+    const QString command = fromView(commandId).trimmed();
+    for (auto it = manager->m_contributions.begin(); it != manager->m_contributions.end(); ++it) {
+        if ((*it)->key != key) continue;
+        if (label.isEmpty()) {
+            if ((*it)->object) delete (*it)->object.data();
+            manager->m_contributions.erase(it);
+        } else if (auto *button = qobject_cast<QToolButton *>((*it)->object.data())) {
+            button->setText(label);
+            button->setToolTip(fromView(tooltip));
+        }
+        return 1;
+    }
+    if (label.isEmpty()) return 1;
+    if (!command.isEmpty() && !manager->findCommand(owner, command)) return 0;
+    QObject *button = manager->m_window->addExtensionStatusItem(label, fromView(tooltip), [manager, command] {
+        if (!command.isEmpty()) manager->runCommand(command);
+    });
+    if (!button) return 0;
+    auto contribution = std::make_unique<Contribution>();
+    contribution->owner = owner;
+    contribution->object = button;
+    contribution->key = key;
+    manager->m_contributions.push_back(std::move(contribution));
+    return 1;
+}
+
+int32_t ExtensionManager::hostWriteProjectFile(void *hostContext, NsStringView path, NsStringView text)
+{
+    auto *owner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = owner ? owner->manager : nullptr;
+    return manager && manager->m_window && !manager->m_shuttingDown
+        && manager->hasPermission(owner, QStringLiteral("filesystem.write"))
+        && manager->m_window->writeExtensionProjectFile(fromView(path), fromView(text)) ? 1 : 0;
+}
+
+int32_t ExtensionManager::hostRegisterProvider(void *hostContext, NsExtensionHandle extension, uint32_t kind,
+                                               NsProviderCallback callback, void *userData)
+{
+    auto *contextOwner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = contextOwner ? contextOwner->manager : nullptr;
+    auto *owner = static_cast<LoadedExtension *>(extension);
+    if (!manager || !callback || owner != contextOwner || kind < NS_PROVIDER_COMPLETION
+        || kind > NS_PROVIDER_DEFINITION || !manager->hasPermission(owner, QStringLiteral("editor.providers")))
+        return 0;
+    manager->m_providers.erase(std::remove_if(manager->m_providers.begin(), manager->m_providers.end(),
+        [owner, kind](const auto &provider) { return provider->owner == owner && provider->kind == kind; }),
+        manager->m_providers.end());
+    auto provider = std::make_unique<RegisteredProvider>();
+    provider->owner = owner;
+    provider->kind = kind;
+    provider->callback = callback;
+    provider->userData = userData;
+    manager->m_providers.push_back(std::move(provider));
+    return 1;
+}
+
+QStringList ExtensionManager::callProviders(uint32_t kind, const QString &path, const QString &text, int line,
+                                            int column, const QString &word, bool firstOnly) const
+{
+    QStringList answers;
+    if (m_shuttingDown) return answers;
+    const QByteArray pathBytes = path.toUtf8();
+    const QByteArray textBytes = text.toUtf8();
+    const QByteArray wordBytes = word.toUtf8();
+    const NsProviderRequest request{
+        sizeof(NsProviderRequest),
+        {pathBytes.constData(), static_cast<size_t>(pathBytes.size())},
+        {textBytes.constData(), static_cast<size_t>(textBytes.size())},
+        static_cast<uint32_t>(qMax(1, line)), static_cast<uint32_t>(qMax(1, column)),
+        {wordBytes.constData(), static_cast<size_t>(wordBytes.size())}
+    };
+    for (const auto &provider : m_providers) {
+        if (provider->kind != kind) continue;
+        try {
+            QByteArray buffer(4096, '\0');
+            size_t needed = provider->callback(provider->userData, &request, buffer.data(), buffer.size());
+            if (needed > static_cast<size_t>(buffer.size()) && needed <= 1024 * 1024) {
+                buffer.resize(static_cast<qsizetype>(needed));
+                needed = provider->callback(provider->userData, &request, buffer.data(), buffer.size());
+            }
+            if (needed == 0 || needed > static_cast<size_t>(buffer.size())) continue;
+            answers.push_back(QString::fromUtf8(buffer.constData(), static_cast<qsizetype>(needed)));
+            if (firstOnly) break;
+        } catch (...) {
+            qWarning() << "Native extension provider threw an exception";
+        }
+    }
+    return answers;
+}
+
+QStringList ExtensionManager::providerCompletions(const QString &path, const QString &text, int line, int column,
+                                                  const QString &word) const
+{
+    QStringList items;
+    for (const QString &answer : callProviders(NS_PROVIDER_COMPLETION, path, text, line, column, word, false))
+        for (const QString &item : answer.split(QLatin1Char('\n'), Qt::SkipEmptyParts))
+            if (!item.trimmed().isEmpty()) items.push_back(item.trimmed());
+    return items;
+}
+
+QString ExtensionManager::providerHover(const QString &path, const QString &text, int line, int column,
+                                        const QString &word) const
+{
+    const QStringList answers = callProviders(NS_PROVIDER_HOVER, path, text, line, column, word, true);
+    return answers.isEmpty() ? QString{} : answers.first().trimmed();
+}
+
+bool ExtensionManager::providerDefinition(const QString &path, const QString &text, int line, int column,
+                                          const QString &word, QString *targetPath, int *targetLine,
+                                          int *targetColumn) const
+{
+    const QStringList answers = callProviders(NS_PROVIDER_DEFINITION, path, text, line, column, word, true);
+    if (answers.isEmpty()) return false;
+    const QStringList parts = answers.first().trimmed().split(QLatin1Char('\t'));
+    if (parts.size() < 2 || parts.at(0).isEmpty() || parts.at(1).toInt() < 1) return false;
+    if (targetPath) *targetPath = parts.at(0);
+    if (targetLine) *targetLine = parts.at(1).toInt();
+    if (targetColumn) *targetColumn = parts.size() > 2 ? qMax(1, parts.at(2).toInt()) : 1;
+    return true;
+}
+
+int32_t ExtensionManager::hostTerminalSend(void *hostContext, NsStringView line)
+{
+    auto *owner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = owner ? owner->manager : nullptr;
+    return manager && manager->m_window && !manager->m_shuttingDown
+        && manager->hasPermission(owner, QStringLiteral("terminal.write"))
+        && manager->m_window->terminalSendLine(fromView(line)) ? 1 : 0;
+}
+
+size_t ExtensionManager::hostTerminalRead(void *hostContext, char *buffer, size_t capacity)
+{
+    auto *owner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = owner ? owner->manager : nullptr;
+    if (!manager || !manager->m_window || manager->m_shuttingDown
+        || !manager->hasPermission(owner, QStringLiteral("terminal.read"))) return 0;
+    QByteArray text = manager->m_window->terminalOutput().toUtf8();
+    if (text.size() > 65536) text = text.right(65536);
+    const size_t required = static_cast<size_t>(text.size());
+    if (buffer && capacity >= required && required > 0) std::memcpy(buffer, text.constData(), required);
+    return required;
+}
+
+void ExtensionManager::notifyEvent(uint32_t eventType, const QString &path, const QString &text,
+                                   const QString &projectRoot)
+{
+    if (m_shuttingDown) return;
+    const QByteArray file = path.toUtf8();
+    const QByteArray body = text.toUtf8();
+    const QByteArray root = projectRoot.toUtf8();
+    for (const auto &listener : m_events) {
+        if (listener->type != eventType || !listener->callback) continue;
+        const NsEventContext context{
+            sizeof(NsEventContext), eventType,
+            {file.constData(), static_cast<size_t>(file.size())},
+            {body.constData(), static_cast<size_t>(body.size())},
+            {root.constData(), static_cast<size_t>(root.size())}
+        };
+        try {
+            listener->callback(listener->userData, &context);
+        } catch (...) {
+            qWarning() << "Native extension event callback threw an exception";
+        }
+    }
 }

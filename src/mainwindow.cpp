@@ -768,6 +768,8 @@ MainWindow::MainWindow(QWidget *parent)
     applyStoredKeybindings();
     applyTheme();
     m_extensionManager = new ExtensionManager(this, m_extensionsMenu, this);
+    connect(m_extensionManager, &ExtensionManager::editorDecorationsChanged, this,
+            &MainWindow::applyExtensionDecorations);
     connect(this, &MainWindow::breakpointsChanged,
             m_extensionManager, &ExtensionManager::notifyBreakpointsChanged);
     m_cursorStatus = new QLabel(this);
@@ -1775,6 +1777,11 @@ void MainWindow::configureEditorGroup(QTabWidget *tabs)
     }
     connect(tabs, &QTabWidget::currentChanged, this, [this, tabs] {
         scheduleSessionSave();
+        if (m_extensionManager) {
+            if (const auto *active = currentEditor())
+                m_extensionManager->notifyEvent(NS_EVENT_ACTIVE_DOCUMENT_CHANGED, active->filePath(), {},
+                                                m_projectDirectory);
+        }
         if (tabs->currentIndex() >= 0) m_activeTabs = tabs;
         updateRunAction();
         updateProblems(currentEditor());
@@ -1830,6 +1837,7 @@ CodeEditor *MainWindow::addEditor(const QString &title)
     editor->setIndentationDeltaProvider([this, editor](const QString &lineText) {
         return m_languageManager->indentationDeltaAfterLine(editor->filePath(), lineText);
     });
+    connectEditorToExtensions(editor);
     const int index = tabs->addTab(editor, title);
     installTabCloseButton(tabs, index);
     tabs->setCurrentIndex(index);
@@ -1998,6 +2006,11 @@ void MainWindow::openFile(const QString &path)
     updateTabTitle(editor);
     updateRunAction();
     updateLanguageStatusWidgets();
+    if (m_extensionManager) {
+        editor->setExtensionDecorations(m_extensionManager->decorationsFor(editor->filePath()));
+        m_extensionManager->notifyEvent(NS_EVENT_DOCUMENT_OPENED, editor->filePath(), editor->toPlainText(),
+                                        m_projectDirectory);
+    }
     statusBar()->showMessage(tr("%1 — %2")
                                  .arg(QDir::toNativeSeparators(path),
                                       m_languageManager->languageForFile(path)), 3000);
@@ -2058,6 +2071,10 @@ bool MainWindow::saveEditor(CodeEditor *editor, bool forceDialog)
     updateTabTitle(editor);
     updateRunAction();
     updateLanguageStatusWidgets();
+    editor->setExtensionDecorations(m_extensionManager ? m_extensionManager->decorationsFor(path)
+                                                        : QList<ExtensionDecoration>{});
+    if (m_extensionManager)
+        m_extensionManager->notifyEvent(NS_EVENT_DOCUMENT_SAVED, path, editor->toPlainText(), m_projectDirectory);
     statusBar()->showMessage(tr("Saved %1").arg(QDir::toNativeSeparators(path)), 3000);
     return true;
 }
@@ -2125,8 +2142,18 @@ void MainWindow::updateLanguageFeatures(CodeEditor *editor)
         editor->setDiagnostics({});
     } else {
         const QString source = editor->toPlainText();
-        editor->setCompletionItems(
-            m_languageManager->completionItems(editor->filePath(), source));
+        QStringList items = m_languageManager->completionItems(editor->filePath(), source);
+        if (m_extensionManager) {
+            const QTextCursor cursor = editor->textCursor();
+            QString before = cursor.block().text().left(cursor.positionInBlock());
+            static const QRegularExpression trailingWord(QStringLiteral("[A-Za-z_][A-Za-z0-9_]*$"));
+            const auto match = trailingWord.match(before);
+            items += m_extensionManager->providerCompletions(
+                editor->filePath(), source, cursor.blockNumber() + 1, cursor.positionInBlock() + 1,
+                match.hasMatch() ? match.captured() : QString{});
+            items.removeDuplicates();
+        }
+        editor->setCompletionItems(items);
         editor->setDiagnostics(
             m_languageManager->diagnostics(editor->filePath(), source));
     }
@@ -2625,6 +2652,8 @@ void MainWindow::closeTabIn(QTabWidget *tabs, int index)
     }
     auto *editor = editorAt(tabs, index);
     if (!confirmCloseEditor(editor)) return;
+    if (m_extensionManager && !editor->filePath().isEmpty())
+        m_extensionManager->notifyEvent(NS_EVENT_DOCUMENT_CLOSED, editor->filePath(), {}, m_projectDirectory);
     tabs->removeTab(index);
     editor->deleteLater();
     if (tabs->count() == 0) {
@@ -3172,6 +3201,20 @@ bool MainWindow::setExecutionLineForFile(const QString &path, int line)
 
 void MainWindow::goToDefinition(const QString &word)
 {
+    if (m_extensionManager) {
+        if (auto *active = currentEditor(); active && !active->filePath().isEmpty()) {
+            QString targetPath;
+            int targetLine = 0;
+            int targetColumn = 0;
+            const QTextCursor cursor = active->textCursor();
+            if (m_extensionManager->providerDefinition(active->filePath(), active->toPlainText(),
+                    cursor.blockNumber() + 1, cursor.positionInBlock() + 1, word, &targetPath, &targetLine,
+                    &targetColumn)) {
+                revealExtensionLocation(targetPath, targetLine);
+                return;
+            }
+        }
+    }
     struct Hit
     {
         QString path;
@@ -3910,4 +3953,121 @@ QJsonArray MainWindow::symbolsForExtension(const QString &path) const
                                      {QStringLiteral("endLine"), ends.at(i) + 1}, {QStringLiteral("depth"), symbol.depth}});
     }
     return result;
+}
+
+// ---- what extensions can contribute to the window ---------------------------------------------------
+
+QObject *MainWindow::addExtensionMenuAction(const QString &menuTitle, const QString &title,
+                                            std::function<void()> run)
+{
+    QMenu *target = nullptr;
+    const auto plain = [](QString text) { return text.remove(QLatin1Char('&')).trimmed(); };
+    for (QAction *action : menuBar()->actions())
+        if (action->menu() && plain(action->text()).compare(plain(menuTitle), Qt::CaseInsensitive) == 0)
+            target = action->menu();
+    if (!target) target = menuBar()->addMenu(menuTitle);
+    QAction *action = target->addAction(title);
+    connect(action, &QAction::triggered, this, [run = std::move(run)] { run(); });
+    return action;
+}
+
+QObject *MainWindow::addExtensionToolbarAction(const QString &title, const QString &tooltip,
+                                               std::function<void()> run)
+{
+    if (!m_extensionToolBar) {
+        m_extensionToolBar = addToolBar(tr("Extensions"));
+        m_extensionToolBar->setObjectName(QStringLiteral("extensionToolBar"));
+        m_extensionToolBar->setMovable(false);
+    }
+    QAction *action = m_extensionToolBar->addAction(title);
+    action->setToolTip(tooltip.isEmpty() ? title : tooltip);
+    connect(action, &QAction::triggered, this, [run = std::move(run)] { run(); });
+    return action;
+}
+
+QObject *MainWindow::addExtensionStatusItem(const QString &text, const QString &tooltip,
+                                            std::function<void()> run)
+{
+    auto *button = new QToolButton(this);
+    button->setObjectName(QStringLiteral("extensionStatusItem"));
+    button->setText(text);
+    button->setToolTip(tooltip);
+    button->setAutoRaise(true);
+    connect(button, &QToolButton::clicked, this, [run = std::move(run)] { run(); });
+    statusBar()->addPermanentWidget(button);
+    return button;
+}
+
+bool MainWindow::writeExtensionProjectFile(const QString &path, const QString &text)
+{
+    if (path.isEmpty() || m_projectDirectory.isEmpty()) return false;
+    const QString root = QDir::cleanPath(QFileInfo(m_projectDirectory).canonicalFilePath());
+    const QFileInfo target(QFileInfo(path).isAbsolute() ? path : QDir(root).filePath(path));
+    // The folder may not exist yet: check the nearest existing parent instead of the file itself.
+    QDir existing(target.absolutePath());
+    while (!existing.exists() && existing.cdUp()) {}
+    const QString parent = QDir::cleanPath(existing.canonicalPath());
+    if (!(parent == root || parent.startsWith(root + QLatin1Char('/')))) return false;
+    if (target.fileName().isEmpty() || QDir::cleanPath(target.absoluteFilePath()).contains(QStringLiteral("/../"))) return false;
+    if (text.size() > 16 * 1024 * 1024 || !QDir().mkpath(target.absolutePath())) return false;
+    QSaveFile file(target.absoluteFilePath());
+    if (!file.open(QIODevice::WriteOnly) || file.write(text.toUtf8()) < 0 || !file.commit()) return false;
+    const QString wanted = normalizedPath(target.absoluteFilePath());
+    for (QTabWidget *tabs : editorGroups())
+        for (int index = 0; index < tabs->count(); ++index)
+            if (auto *editor = editorAt(tabs, index); editor && !editor->filePath().isEmpty()
+                && normalizedPath(editor->filePath()) == wanted && !editor->document()->isModified()) {
+                const int line = editor->textCursor().blockNumber();
+                QString error;
+                if (editor->loadFromFile(target.absoluteFilePath(), &error)) {
+                    editor->setTextCursor(QTextCursor(editor->document()->findBlockByNumber(
+                        qMin(line, editor->document()->blockCount() - 1))));
+                    updateLanguageFeatures(editor);
+                }
+            }
+    return true;
+}
+
+bool MainWindow::terminalSendLine(const QString &line)
+{
+    if (!m_terminal || line.contains(QLatin1Char('\n')) || line.contains(QLatin1Char('\r'))) return false;
+    m_terminal->sendLine(line);
+    return true;
+}
+
+QString MainWindow::terminalOutput() const
+{
+    return m_terminal ? m_terminal->outputText() : QString{};
+}
+
+void MainWindow::applyExtensionDecorations(const QString &path)
+{
+    if (!m_extensionManager || path.isEmpty()) return;
+    const QString wanted = normalizedPath(path);
+    for (QTabWidget *tabs : editorGroups())
+        for (int index = 0; index < tabs->count(); ++index)
+            if (auto *editor = editorAt(tabs, index); editor && !editor->filePath().isEmpty()
+                && normalizedPath(editor->filePath()) == wanted)
+                editor->setExtensionDecorations(m_extensionManager->decorationsFor(path));
+}
+
+void MainWindow::connectEditorToExtensions(CodeEditor *editor)
+{
+    editor->setHoverProvider([this, editor](int line, int column, const QString &word) {
+        if (!m_extensionManager || editor->filePath().isEmpty()) return QString{};
+        return m_extensionManager->providerHover(editor->filePath(), editor->toPlainText(), line, column, word);
+    });
+    if (!m_documentChangedTimer) {
+        m_documentChangedTimer = new QTimer(this);
+        m_documentChangedTimer->setSingleShot(true);
+        m_documentChangedTimer->setInterval(400);
+        connect(m_documentChangedTimer, &QTimer::timeout, this, [this] {
+            auto *active = currentEditor();
+            if (m_extensionManager && active && !active->filePath().isEmpty())
+                m_extensionManager->notifyEvent(NS_EVENT_DOCUMENT_CHANGED, active->filePath(),
+                                                active->toPlainText(), m_projectDirectory);
+        });
+    }
+    connect(editor->document(), &QTextDocument::contentsChanged, m_documentChangedTimer,
+            qOverload<>(&QTimer::start));
 }

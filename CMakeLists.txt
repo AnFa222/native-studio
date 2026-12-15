@@ -3,7 +3,7 @@ if(POLICY CMP0141)
     cmake_policy(SET CMP0141 NEW)
 endif()
 
-project(NativeStudio VERSION 0.25.0 LANGUAGES CXX)
+project(NativeStudio VERSION 0.26.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,6 +18,7 @@ add_library(nativeide_core STATIC
     src/codeeditor.cpp
     src/codeeditor.h
     src/extension_api.h
+    src/extensiondecoration.h
     src/extensionmanager.cpp
     src/extensionmanager.h
     src/extensionmanagerdialog.cpp
@@ -194,6 +195,27 @@ set_target_properties(native_dependency_graph PROPERTIES
 configure_file(extensions/dependency_graph/extension.json
                "${STORE_EXTENSION_BUILD_DIR}/native_dependency_graph.json" COPYONLY)
 
+add_library(native_todo MODULE
+    extensions/todo/todo.cpp
+    extensions/todo/todotxt.cpp
+    extensions/todo/todotxt.h
+    extensions/todo/todowidget.cpp
+    extensions/todo/todowidget.h
+    src/extension_api.h
+)
+target_include_directories(native_todo PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(native_todo PRIVATE Qt6::Widgets)
+set_target_properties(native_todo PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "native_todo"
+    LIBRARY_OUTPUT_DIRECTORY "${STORE_EXTENSION_BUILD_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY "${STORE_EXTENSION_BUILD_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY_RELEASE "${STORE_EXTENSION_BUILD_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${STORE_EXTENSION_BUILD_DIR}"
+)
+configure_file(extensions/todo/extension.json
+               "${STORE_EXTENSION_BUILD_DIR}/native_todo.json" COPYONLY)
+
 add_library(native_cpp_debugger MODULE
     extensions/cpp_debugger/cpp_debugger.cpp
     extensions/cpp_debugger/cppdebuggerwidget.cpp
@@ -220,7 +242,7 @@ configure_file(extensions/cpp_debugger/extension.json
 
 foreach(extension_target IN ITEMS native_code_tidy_extension native_git_extension
                                   native_python_debugger native_markdown_preview native_cpp_debugger
-                     native_dependency_graph)
+                     native_dependency_graph native_todo)
     if(MSVC)
         target_compile_options(${extension_target} PRIVATE /W4 /permissive-)
     else()
@@ -314,11 +336,13 @@ if(BUILD_TESTING)
     target_link_libraries(nativeide_tests PRIVATE nativeide_core Qt6::Test)
     add_dependencies(nativeide_tests native_code_tidy_extension native_git_extension
                      native_python_debugger native_markdown_preview native_cpp_debugger
-                     native_dependency_graph)
+                     native_dependency_graph native_todo)
     target_sources(nativeide_tests PRIVATE extensions/cpp_debugger/gdbmi.cpp extensions/cpp_debugger/gdbmi.h
-        extensions/dependency_graph/dependencyanalyzer.cpp extensions/dependency_graph/dependencyanalyzer.h)
+        extensions/dependency_graph/dependencyanalyzer.cpp extensions/dependency_graph/dependencyanalyzer.h
+        extensions/todo/todotxt.cpp extensions/todo/todotxt.h)
     target_include_directories(nativeide_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/extensions/cpp_debugger"
-                               "${CMAKE_CURRENT_SOURCE_DIR}/extensions/dependency_graph")
+                               "${CMAKE_CURRENT_SOURCE_DIR}/extensions/dependency_graph"
+                               "${CMAKE_CURRENT_SOURCE_DIR}/extensions/todo")
     add_test(NAME nativeide_tests COMMAND nativeide_tests)
     set_tests_properties(nativeide_tests PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"

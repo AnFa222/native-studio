@@ -21,6 +21,7 @@ public:
     void executeProgram(const QString &program, const QStringList &arguments,
                         const QString &workingDirectory = {});
     [[nodiscard]] QString outputText() const;
+    void sendLine(const QString &line);           // types the line into the terminal and runs it
     [[nodiscard]] bool canTerminate() const;
 
 public slots:

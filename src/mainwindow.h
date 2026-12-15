@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QMainWindow>
+#include <functional>
 #include <QRegularExpression>
 #include <QPointer>
 #include <QStringList>
@@ -31,6 +32,8 @@ class QTreeWidget;
 class QSplitter;
 class TerminalWidget;
 class QTreeView;
+class QTimer;
+class QToolBar;
 class QToolButton;
 class QWidget;
 class ProjectSearchWidget;
@@ -73,6 +76,15 @@ public:
     [[nodiscard]] QString projectFileText(const QString &path) const;
     void setExtensionFileDecorations(const QString &extensionId,
                                      const QList<ExplorerFileDecoration> &decorations);
+    // Contributions from extensions (the caller owns nothing: the returned objects are deleted by the
+    // extension manager when the extension unloads).
+    QObject *addExtensionMenuAction(const QString &menu, const QString &title, std::function<void()> run);
+    QObject *addExtensionToolbarAction(const QString &title, const QString &tooltip, std::function<void()> run);
+    QObject *addExtensionStatusItem(const QString &text, const QString &tooltip, std::function<void()> run);
+    bool writeExtensionProjectFile(const QString &path, const QString &text);
+    bool terminalSendLine(const QString &line);
+    [[nodiscard]] QString terminalOutput() const;
+    void applyExtensionDecorations(const QString &path);
     [[nodiscard]] QList<int> breakpointsForFile(const QString &path) const;
     bool setBreakpointForFile(const QString &path, int line, bool enabled);
     bool setExecutionLineForFile(const QString &path, int line);
@@ -257,6 +269,9 @@ private:
     bool m_extensionLoadingDone = false;
     QVariantList m_pendingSessionDocuments;
     QTimer *m_sessionSaveTimer = nullptr;
+    QTimer *m_documentChangedTimer = nullptr;
+    QToolBar *m_extensionToolBar = nullptr;
+    void connectEditorToExtensions(CodeEditor *editor);
     QAction *m_gitMarkersAction = nullptr;
     QAction *m_gitBlameAction = nullptr;
     bool m_sessionAutosave = false;      // only after the saved session has been restored

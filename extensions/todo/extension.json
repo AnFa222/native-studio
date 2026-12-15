@@ -1,0 +1,16 @@
+{
+  "manifestVersion": 1,
+  "id": "dev.nativestudio.todo",
+  "name": "Todo",
+  "version": "1.0.0",
+  "abiVersion": 1,
+  "minHostVersion": "0.26.0",
+  "description": "A task list for the project, kept in a todo.txt file at the project root (the standard todo.txt format, so other tools can read it too). Add a task for the line you are on, tick tasks off, and see TODO and FIXME comments marked in the editor.",
+  "author": "Native Studio",
+  "permissions": ["ui.commands", "ui.views", "ui.menus", "ui.statusbar", "editor.read", "editor.events", "editor.decorate", "filesystem.read", "filesystem.write", "settings"],
+  "binary": {
+    "windows": "native_todo.dll",
+    "linux": "native_todo.so",
+    "macos": "native_todo.dylib"
+  }
+}
