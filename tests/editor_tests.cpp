@@ -200,6 +200,7 @@ private slots:
     void lineDiffMarksAddedModifiedDeleted();
     void blameParsingAndRelativeTime();
     void editorShowsGitMarkersAndBlame();
+    void gitDecorationsCanBeToggledFromViewMenu();
     void extensionManifestCanRequireNewerHost();
     void symbolRangesFindBodies();
     void dependencyAnalyzerLinksSymbols();
@@ -1071,6 +1072,23 @@ void EditorTests::pythonAnalyzerFindsSemanticProblems()
     QVERIFY(hasMessage(QStringLiteral("Undefined name 'missing_name'")));
     QVERIFY(hasMessage(QStringLiteral("Local variable 'value'")));
     QVERIFY(hasMessage(QStringLiteral("Unreachable code")));
+
+    // `== None` / `== True` are flagged, but numbers are not (0 == False and 1 == True in Python).
+    const auto comparisons = window.languageManager()->diagnostics(
+        QStringLiteral("compare.py"),
+        QStringLiteral("def check(a, b):\n"
+                       "    if len(a) == 0:\n        return 1\n"
+                       "    if len(a) != 1:\n        return 2\n"
+                       "    if b == 0.0:\n        return 3\n"
+                       "    if a == None:\n        return 4\n"
+                       "    return b == True\n"));
+    int isHints = 0;
+    for (const auto &problem : comparisons)
+        if (problem.message.contains(QStringLiteral("Use 'is' or 'is not'"))) {
+            ++isHints;
+            QVERIFY2(problem.line >= 6, qPrintable(QString::number(problem.line)));      // only the None / True lines
+        }
+    QCOMPARE(isHints, 2);
 }
 
 void EditorTests::languagePluginsAcceptValidSyntax()
@@ -3229,6 +3247,7 @@ void EditorTests::editorShowsGitMarkersAndBlame()
     QVERIFY(git({"add", "sample.txt"}));
     QVERIFY(git({"commit", "-q", "-m", "Initial lines"}));
 
+    QSettings().setValue(QStringLiteral("extensions/settings/dev.nativestudio.git/inline_blame"), true);   // blame is off by default
     CodeEditor editor;
     editor.resize(600, 300);
     editor.show();
@@ -3248,8 +3267,8 @@ void EditorTests::editorShowsGitMarkersAndBlame()
     // The gutter and viewport paint without trouble with markers present.
     QVERIFY(!editor.grab().isNull());
     // Setting off: no markers and no blame.
-    QSettings().setValue(QStringLiteral("editor/gitMarkers"), false);
-    QSettings().setValue(QStringLiteral("editor/inlineBlame"), false);
+    QSettings().setValue(QStringLiteral("extensions/settings/dev.nativestudio.git/change_markers"), false);
+    QSettings().setValue(QStringLiteral("extensions/settings/dev.nativestudio.git/inline_blame"), false);
     editor.reloadSettings();
     QTRY_VERIFY_WITH_TIMEOUT(editor.gitDiff().states.isEmpty(), 3000);
     QVERIFY(editor.inlineBlameText().isEmpty());
@@ -3259,7 +3278,7 @@ void EditorTests::editorShowsGitMarkersAndBlame()
     QVERIFY(other.open(QIODevice::WriteOnly));
     other.write("x\n");
     other.close();
-    QSettings().setValue(QStringLiteral("editor/gitMarkers"), true);
+    QSettings().setValue(QStringLiteral("extensions/settings/dev.nativestudio.git/change_markers"), true);
     editor.reloadSettings();
     QVERIFY(editor.loadFromFile(other.fileName()));
     QTest::qWait(600);
@@ -3346,6 +3365,27 @@ void EditorTests::sessionIsSavedAsFileAndWhileWorking()
         }
         return foundB;
     })(), 4000);
+}
+
+void EditorTests::gitDecorationsCanBeToggledFromViewMenu()
+{
+    ApplicationSettingsGuard applicationSettings;
+    MainWindow window;
+    auto *markers = window.findChild<QAction *>(QStringLiteral("toggleGitMarkersAction"));
+    auto *blame = window.findChild<QAction *>(QStringLiteral("toggleGitBlameAction"));
+    QVERIFY(markers && blame);
+    QVERIFY(markers->isChecked());                   // markers on, blame off by default
+    QVERIFY(!blame->isChecked());
+    auto *editor = activeEditorOf(window);
+    QVERIFY(editor != nullptr);
+    QVERIFY(editor->gitMarkersEnabled());
+    blame->trigger();
+    QVERIFY(QSettings().value(QStringLiteral("extensions/settings/dev.nativestudio.git/inline_blame")).toBool());
+    markers->trigger();
+    QVERIFY(!QSettings().value(QStringLiteral("extensions/settings/dev.nativestudio.git/change_markers"), true).toBool());
+    QVERIFY(!editor->gitMarkersEnabled());
+    markers->trigger();
+    QVERIFY(editor->gitMarkersEnabled());
 }
 
 void EditorTests::editorAreaViewReopensInEditorArea()

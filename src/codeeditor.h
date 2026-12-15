@@ -147,7 +147,7 @@ private:
     LineDiff::Result m_diff;
     QTimer *m_diffTimer = nullptr;
     bool m_gitMarkers = true;
-    bool m_inlineBlame = true;
+    bool m_inlineBlame = false;
     QSyntaxHighlighter *m_highlighter = nullptr;
     QWidget *m_lineNumberArea = nullptr;
     QCompleter *m_completer = nullptr;

@@ -257,6 +257,8 @@ private:
     bool m_extensionLoadingDone = false;
     QVariantList m_pendingSessionDocuments;
     QTimer *m_sessionSaveTimer = nullptr;
+    QAction *m_gitMarkersAction = nullptr;
+    QAction *m_gitBlameAction = nullptr;
     bool m_sessionAutosave = false;      // only after the saved session has been restored
     void scheduleSessionSave();
     void startSessionAutosave();

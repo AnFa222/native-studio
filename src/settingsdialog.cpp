@@ -122,10 +122,10 @@ SettingsDialog::SettingsDialog(LanguageManager *languages, ExtensionManager *ext
     };
     m_insertSpaces = makeCheck(tr("Insert spaces instead of tabs"), "editorInsertSpacesSetting", "editor/insertSpaces", false);
     m_minimap = makeCheck(tr("Show minimap"), "editorMinimapSetting", "editor/minimap", true);
-    m_gitMarkers = makeCheck(tr("Show Git change markers in the gutter"), "editorGitMarkersSetting",
-                             "editor/gitMarkers", true);
+    m_gitMarkers = makeCheck(tr("Show Git change markers in the gutter (same as the Git extension setting)"), "editorGitMarkersSetting",
+                             "extensions/settings/dev.nativestudio.git/change_markers", true);
     m_inlineBlame = makeCheck(tr("Show Git blame (author and age) for the current line"), "editorInlineBlameSetting",
-                              "editor/inlineBlame", true);
+                              "extensions/settings/dev.nativestudio.git/inline_blame", false);
     m_breadcrumbs = makeCheck(tr("Show breadcrumbs (file path and current symbol)"), "editorBreadcrumbsSetting",
                               "editor/breadcrumbs", true);
     m_folding = makeCheck(tr("Enable code folding"), "editorFoldingSetting", "editor/folding", true);
@@ -458,7 +458,7 @@ void SettingsDialog::restoreDefaults()
     m_insertSpaces->setChecked(false);
     m_minimap->setChecked(true);
     m_gitMarkers->setChecked(true);
-    m_inlineBlame->setChecked(true);
+    m_inlineBlame->setChecked(false);
     m_breadcrumbs->setChecked(true);
     m_folding->setChecked(true);
     m_bracketMatching->setChecked(true);
@@ -494,8 +494,8 @@ void SettingsDialog::accept()
     settings.setValue(QStringLiteral("editor/autoSaveDelayMs"), m_autoSaveDelay->value());
     settings.setValue(QStringLiteral("editor/insertSpaces"), m_insertSpaces->isChecked());
     settings.setValue(QStringLiteral("editor/minimap"), m_minimap->isChecked());
-    settings.setValue(QStringLiteral("editor/gitMarkers"), m_gitMarkers->isChecked());
-    settings.setValue(QStringLiteral("editor/inlineBlame"), m_inlineBlame->isChecked());
+    settings.setValue(QStringLiteral("extensions/settings/dev.nativestudio.git/change_markers"), m_gitMarkers->isChecked());
+    settings.setValue(QStringLiteral("extensions/settings/dev.nativestudio.git/inline_blame"), m_inlineBlame->isChecked());
     settings.setValue(QStringLiteral("editor/breadcrumbs"), m_breadcrumbs->isChecked());
     settings.setValue(QStringLiteral("editor/folding"), m_folding->isChecked());
     settings.setValue(QStringLiteral("editor/bracketMatching"), m_bracketMatching->isChecked());

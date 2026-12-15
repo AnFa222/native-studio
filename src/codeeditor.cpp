@@ -231,8 +231,8 @@ void CodeEditor::reloadSettings()
     m_bracketMatching = settings.value(QStringLiteral("editor/bracketMatching"), true).toBool();
     m_minimapEnabled = settings.value(QStringLiteral("editor/minimap"), true).toBool();
     m_multiCursor = settings.value(QStringLiteral("editor/multiCursor"), true).toBool();
-    const bool markers = settings.value(QStringLiteral("editor/gitMarkers"), true).toBool();
-    const bool blame = settings.value(QStringLiteral("editor/inlineBlame"), true).toBool();
+    const bool markers = settings.value(QStringLiteral("extensions/settings/dev.nativestudio.git/change_markers"), true).toBool();
+    const bool blame = settings.value(QStringLiteral("extensions/settings/dev.nativestudio.git/inline_blame"), false).toBool();
     const bool gitChanged = markers != m_gitMarkers || blame != m_inlineBlame;
     m_gitMarkers = markers;
     m_inlineBlame = blame;

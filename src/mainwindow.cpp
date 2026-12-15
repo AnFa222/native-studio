@@ -1375,6 +1375,27 @@ void MainWindow::createActions()
     m_splitEditorAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+\\")));
     connect(m_splitEditorAction, &QAction::toggled, this, &MainWindow::setEditorSplit);
     viewMenu->addSeparator();
+    // Quick switches for the Git decorations in the editor (the same settings as Settings > Text Editor).
+    const auto gitToggle = [this, viewMenu](const QString &text, const char *name, const QString &key, bool fallback) {
+        QAction *action = viewMenu->addAction(text);
+        action->setObjectName(QString::fromLatin1(name));
+        action->setCheckable(true);
+        action->setChecked(QSettings().value(key, fallback).toBool());
+        connect(action, &QAction::toggled, this, [this, key](bool on) {
+            QSettings().setValue(key, on);
+            for (QTabWidget *tabs : editorGroups())
+                for (int index = 0; index < tabs->count(); ++index)
+                    if (auto *editor = editorAt(tabs, index)) editor->reloadSettings();
+        });
+        return action;
+    };
+    m_gitMarkersAction = gitToggle(tr("Git Change Markers"), "toggleGitMarkersAction",
+                                   QStringLiteral("extensions/settings/dev.nativestudio.git/change_markers"), true);
+    m_gitMarkersAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+M")));
+    m_gitBlameAction = gitToggle(tr("Git Blame on Current Line"), "toggleGitBlameAction",
+                                 QStringLiteral("extensions/settings/dev.nativestudio.git/inline_blame"), false);
+    m_gitBlameAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+B")));
+    viewMenu->addSeparator();
     auto *paletteAction = viewMenu->addAction(tr("Command Palette…"), this,
                                               &MainWindow::showCommandPalette);
     paletteAction->setObjectName(QStringLiteral("commandPaletteAction"));
@@ -1706,6 +1727,12 @@ void MainWindow::applyTheme()
 void MainWindow::applySettings()
 {
     applyTheme();
+    if (m_gitMarkersAction && m_gitBlameAction) {        // the menu mirrors Settings > Text Editor
+        const QSignalBlocker markers(m_gitMarkersAction);
+        const QSignalBlocker blame(m_gitBlameAction);
+        m_gitMarkersAction->setChecked(QSettings().value(QStringLiteral("extensions/settings/dev.nativestudio.git/change_markers"), true).toBool());
+        m_gitBlameAction->setChecked(QSettings().value(QStringLiteral("extensions/settings/dev.nativestudio.git/inline_blame"), false).toBool());
+    }
     updateBreadcrumbs();
     m_terminal->reloadSettings();
     for (QTabWidget *tabs : editorGroups()) {
