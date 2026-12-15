@@ -175,6 +175,10 @@ void PluginManagerDialog::refreshTable()
             state = releaseIsNewer(remote->version, local->version)
                 ? tr("Update available") : tr("Installed");
         }
+        // A downloaded update waits for a restart; it must not be offered again meanwhile.
+        if (local && QFileInfo::exists(QDir(LanguageManager::userPluginDirectory())
+                                           .filePath(fileName + QStringLiteral(".pending"))))
+            state = tr("Restart required");
         nameItem->setData(StatusRole, state);
         m_table->setItem(row, 0, nameItem);
         const QStringList extensions = local ? local->extensions : remote->extensions;
@@ -185,7 +189,7 @@ void PluginManagerDialog::refreshTable()
         m_table->setItem(row, 2, new QTableWidgetItem(local ? local->version : tr("Not installed")));
         m_table->setItem(row, 3, new QTableWidgetItem(remote ? remote->version : QStringLiteral("—")));
         auto *statusItem = new QTableWidgetItem(state);
-        statusItem->setForeground(state == tr("Update available")
+        statusItem->setForeground(state == tr("Update available") || state == tr("Restart required")
                                       ? QColor(QStringLiteral("#d29922"))
                                       : state == tr("Available")
                                             ? QColor(QStringLiteral("#58a6ff"))
@@ -315,7 +319,11 @@ void PluginManagerDialog::installOrUpdateSelected()
         disabled.removeAll(fileName);
         settings.setValue(QStringLiteral("plugins/disabled"), disabled);
         setStatus(tr("%1 is staged. Restart Native Studio to finish installation.").arg(fileName));
-        const int row = selectedRow();
+        // Mark the row that was downloaded, not whichever row is selected by now.
+        int row = -1;
+        for (int candidate = 0; candidate < m_table->rowCount(); ++candidate)
+            if (m_table->item(candidate, 0)
+                && m_table->item(candidate, 0)->data(FileNameRole).toString() == fileName) row = candidate;
         if (row >= 0) {
             m_table->item(row, 0)->setData(StatusRole, tr("Restart required"));
             m_table->item(row, 4)->setText(tr("Restart required"));

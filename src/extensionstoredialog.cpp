@@ -136,10 +136,13 @@ void ExtensionStoreDialog::rebuildTable()
                 return item.id.compare(entry.id, Qt::CaseInsensitive) == 0;
             });
         const bool isInstalled = found != installed.cend();
-        const bool canUpdate = isInstalled && !found->bundled
+        // An update that is staged waits for a restart: the old version is still the loaded one.
+        const bool staged = isInstalled && found->pendingRestart;
+        const bool canUpdate = isInstalled && !found->bundled && !staged
             && newerVersion(entry.version, found->version);
         QString status = tr("Available");
-        if (isInstalled) status = canUpdate ? tr("Update available") : tr("Installed");
+        if (staged) status = tr("Restart required");
+        else if (isInstalled) status = canUpdate ? tr("Update available") : tr("Installed");
         const QStringList values{entry.name, entry.version, entry.author,
             isInstalled ? found->version : QStringLiteral("—"), status};
         for (int column = 0; column < values.size(); ++column) {
@@ -183,10 +186,12 @@ void ExtensionStoreDialog::updateSelection()
             return item.id.compare(entry.id, Qt::CaseInsensitive) == 0;
         });
     const bool isInstalled = found != installed.cend();
-    const bool canUpdate = isInstalled && !found->bundled
+    const bool staged = isInstalled && found->pendingRestart;
+    const bool canUpdate = isInstalled && !found->bundled && !staged
         && newerVersion(entry.version, found->version);
     m_install->setText(canUpdate ? tr("Update") : tr("Install"));
-    m_install->setEnabled(!isInstalled || canUpdate);
+    m_install->setEnabled(!staged && (!isInstalled || canUpdate));
+    m_install->setToolTip(staged ? tr("Already installed or updated: restart Native Studio to finish.") : QString{});
     m_details->setText(tr("%1%2\nPermissions: %3")
         .arg(entry.description,
              entry.author.isEmpty() ? QString{} : tr(" — %1").arg(entry.author),

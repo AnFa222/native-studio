@@ -7,6 +7,7 @@
 #include <functional>
 
 class QComboBox;
+class QGraphicsItem;
 class QGraphicsScene;
 class QGraphicsView;
 class QLabel;
@@ -46,6 +47,7 @@ public:
 private:
     void redraw();
     void fitGraph();
+    void highlightPathTo(int symbolId);
     void goBack();
     void exportImage();
     void showEmpty(const QString &text);
@@ -56,6 +58,11 @@ private:
     int m_shownNodes = 0;
     int m_shownEdges = 0;
     bool m_autoFit = true;
+    struct EdgeRecord { int from; int to; QGraphicsItem *item; };
+    QHash<int, QGraphicsItem *> m_nodeItems;
+    QList<EdgeRecord> m_edgeItems;
+    QHash<int, int> m_layerOf;
+    int m_pathFocus = -1;
     QList<int> m_history;
     QLabel *m_title = nullptr;
     QLabel *m_status = nullptr;

@@ -3306,6 +3306,35 @@ void EditorTests::dependencyGraphExtensionShowsGraph()
     QVERIFY(QLineF(view->mapToScene(anchorPoint), sceneBefore).length() < 3.0);
     created->findChild<QPushButton *>(QStringLiteral("dependencyGraphFit"))->click();
 
+    // Right-clicking a node fades everything except it and its chain of connections to the root.
+    const auto nodeNamed = [&](const char *prefix) {
+        QGraphicsItem *found = nullptr;
+        for (QGraphicsItem *item : view->scene()->items())
+            if (item->toolTip().startsWith(QString::fromLatin1(prefix))) found = item;
+        return found;
+    };
+    QGraphicsItem *squareNode = nodeNamed("function square");
+    QGraphicsItem *cubeNode = nodeNamed("function cube");
+    QGraphicsItem *totalNode = nodeNamed("function total");
+    QVERIFY(squareNode && cubeNode && totalNode);
+    const QPoint squareAt = view->mapFromScene(squareNode->sceneBoundingRect().center());
+    QTest::mouseClick(view->viewport(), Qt::RightButton, Qt::NoModifier, squareAt);
+    QCOMPARE(squareNode->opacity(), 1.0);
+    QCOMPARE(cubeNode->opacity(), 1.0);                                         // the root
+    QVERIFY(totalNode->opacity() < 0.5);                                        // not on square's path
+    int lit = 0, faded = 0;
+    for (QGraphicsItem *item : view->scene()->items()) {
+        if (!item->toolTip().isEmpty() || item == squareNode) continue;
+        (item->opacity() == 1.0 ? lit : faded)++;
+    }
+    QVERIFY(lit >= 1 && faded >= 1);                                            // the square->cube edge lit, the other faded
+    QTest::mouseClick(view->viewport(), Qt::RightButton, Qt::NoModifier, squareAt);   // again: clears
+    QCOMPARE(totalNode->opacity(), 1.0);
+    QTest::mouseClick(view->viewport(), Qt::RightButton, Qt::NoModifier, squareAt);
+    QVERIFY(totalNode->opacity() < 0.5);
+    QTest::mouseClick(view->viewport(), Qt::RightButton, Qt::NoModifier, QPoint(20, view->viewport()->height() - 20));
+    QCOMPARE(totalNode->opacity(), 1.0);                                        // empty space clears
+
     // Direction and depth controls redraw: cube uses square (1 link) and is used by total (1 link).
     auto *direction = created->findChild<QComboBox *>(QStringLiteral("dependencyGraphDirection"));
     direction->setCurrentIndex(1);

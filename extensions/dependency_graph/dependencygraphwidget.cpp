@@ -67,6 +67,7 @@ public:
     std::function<void(int)> onClick;
     std::function<void(int)> onOpen;
     std::function<bool()> wasDragged;
+    std::function<void(int)> onContext;
 
     void paint(QPainter *painter, const QStyleOptionGraphicsItem *, QWidget *) override
     {
@@ -98,12 +99,14 @@ protected:
     void hoverLeaveEvent(QGraphicsSceneHoverEvent *) override { setHover(false); }
     void mousePressEvent(QGraphicsSceneMouseEvent *event) override
     {
-        if (event->button() == Qt::LeftButton) event->accept(); else event->ignore();
+        if (event->button() == Qt::LeftButton || event->button() == Qt::RightButton) event->accept();
+        else event->ignore();
     }
     void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override
     {
         // A drag that started on a node pans the view; only a real click reveals the symbol.
         if (event->button() == Qt::LeftButton && !(wasDragged && wasDragged()) && onClick) onClick(m_id);
+        else if (event->button() == Qt::RightButton && onContext) onContext(m_id);
     }
     void mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) override
     {
@@ -132,10 +135,14 @@ public:
     }
     void setHighlighted(bool on)
     {
-        setPen(QPen(on ? QColor(QStringLiteral("#f2cc60")) : m_color, on ? 2.6 : 1.4));
-        m_highlight = on;
-        setZValue(on ? 3 : 1);
-        update();
+        m_hover = on;
+        applyStyle();
+    }
+    // Part of the path shown for a right-clicked node: stays lit while the mouse moves around.
+    void setPinned(bool on)
+    {
+        m_pinned = on;
+        applyStyle();
     }
     void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) override
     {
@@ -147,9 +154,19 @@ public:
     }
 
 private:
+    void applyStyle()
+    {
+        m_highlight = m_hover || m_pinned;
+        setPen(QPen(m_highlight ? QColor(QStringLiteral("#f2cc60")) : m_color, m_highlight ? 2.6 : 1.4));
+        setZValue(m_highlight ? 3 : 1);
+        update();
+    }
+
     QPolygonF m_arrow;
     QColor m_color;
     bool m_highlight = false;
+    bool m_hover = false;
+    bool m_pinned = false;
 };
 
 void NodeItem::setHover(bool hover)
@@ -165,6 +182,7 @@ public:
     using QGraphicsView::QGraphicsView;
     std::function<void()> onUserZoom;
     std::function<void()> onResized;
+    std::function<void()> onBackgroundRightClick;
 
     [[nodiscard]] bool dragged() const { return m_dragged; }
 
@@ -224,6 +242,8 @@ protected:
         m_pressed = false;
         viewport()->unsetCursor();
         QGraphicsView::mouseReleaseEvent(event);   // nodes decide on a click using dragged()
+        if (event->button() == Qt::RightButton && !wasDrag && !itemAt(event->pos()) && onBackgroundRightClick)
+            onBackgroundRightClick();
         if (wasDrag) QTimer::singleShot(0, this, [this] { m_dragged = false; });
         else m_dragged = false;
     }
@@ -312,6 +332,7 @@ DependencyGraphWidget::DependencyGraphWidget(QWidget *parent)
     auto *graphView = static_cast<GraphView *>(m_view);
     graphView->onUserZoom = [this] { m_autoFit = false; };
     graphView->onResized = [this] { if (m_autoFit) fitGraph(); };
+    graphView->onBackgroundRightClick = [this] { highlightPathTo(-1); };
     connect(zoomOut, &QPushButton::clicked, this, [graphView] { graphView->zoomBy(1 / 1.25); });
     connect(zoomIn, &QPushButton::clicked, this, [graphView] { graphView->zoomBy(1.25); });
     connect(fitButton, &QPushButton::clicked, this, [this] { m_autoFit = true; fitGraph(); });
@@ -449,6 +470,10 @@ void DependencyGraphWidget::redraw()
 
     QHash<int, NodeItem *> items;
     QHash<int, int> layerOf;
+    m_pathFocus = -1;
+    m_nodeItems.clear();
+    m_edgeItems.clear();
+    m_layerOf.clear();
     for (const auto &node : graph.nodes) layerOf.insert(node.id, node.layer);
     for (auto it = columns.cbegin(); it != columns.cend(); ++it) {
         const int count = static_cast<int>(it.value().size());
@@ -467,6 +492,7 @@ void DependencyGraphWidget::redraw()
                 if (m_host.reveal) m_host.reveal(s.file, s.line);
             };
             item->onOpen = [this](int target) { focusOnSymbol(target); };
+            item->onContext = [this](int target) { highlightPathTo(m_pathFocus == target ? -1 : target); };
             item->wasDragged = [this] { return static_cast<GraphView *>(m_view)->dragged(); };
             m_scene->addItem(item);
             items.insert(id, item);
@@ -508,7 +534,10 @@ void DependencyGraphWidget::redraw()
         m_scene->addItem(edgeItem);
         from->addEdge(edgeItem);
         to->addEdge(edgeItem);
+        m_edgeItems.push_back({edge.from, edge.to, edgeItem});
     }
+    for (auto it = items.cbegin(); it != items.cend(); ++it) m_nodeItems.insert(it.key(), it.value());
+    m_layerOf = layerOf;
 
     m_shownNodes = static_cast<int>(graph.nodes.size());
     m_shownEdges = static_cast<int>(graph.edges.size());
@@ -550,4 +579,50 @@ void DependencyGraphWidget::fitGraph()
         m_view->scale(1.5, 1.5);
         m_view->centerOn(content.center());
     }
+}
+
+// Right-click: everything fades except the clicked node and the chain of connections that leads
+// from it back to the root (the symbol the graph is centred on). -1 clears it.
+void DependencyGraphWidget::highlightPathTo(int symbolId)
+{
+    m_pathFocus = symbolId;
+    const auto setAll = [this](double nodeOpacity) {
+        for (QGraphicsItem *item : std::as_const(m_nodeItems)) item->setOpacity(nodeOpacity);
+        for (const auto &edge : std::as_const(m_edgeItems)) {
+            edge.item->setOpacity(nodeOpacity);
+            static_cast<EdgeItem *>(edge.item)->setPinned(false);
+        }
+    };
+    if (symbolId < 0 || !m_nodeItems.contains(symbolId)) {
+        m_pathFocus = -1;
+        setAll(1.0);
+        return;
+    }
+    setAll(0.12);
+    // Walk from the node towards the root: every step goes to a neighbour on the same side that is
+    // strictly closer to the centre, so only real chains toward the root are lit.
+    QSet<int> nodes{symbolId};
+    QSet<int> reached;
+    QList<int> frontier{symbolId};
+    const auto sideOf = [this](int id) { return m_layerOf.value(id); };
+    while (!frontier.isEmpty()) {
+        const int current = frontier.takeFirst();
+        if (reached.contains(current)) continue;
+        reached.insert(current);
+        for (const auto &edge : std::as_const(m_edgeItems)) {
+            int other = -1;
+            if (edge.from == current) other = edge.to;
+            else if (edge.to == current) other = edge.from;
+            else continue;
+            const int here = sideOf(current);
+            const int there = sideOf(other);
+            const bool closer = qAbs(there) < qAbs(here) && (there == 0 || (there > 0) == (here > 0));
+            if (!closer) continue;
+            nodes.insert(other);
+            edge.item->setOpacity(1.0);
+            static_cast<EdgeItem *>(edge.item)->setPinned(true);
+            frontier.push_back(other);
+        }
+    }
+    for (const int id : std::as_const(nodes)) m_nodeItems.value(id)->setOpacity(1.0);
 }

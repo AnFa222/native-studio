@@ -4,6 +4,7 @@
 #include "languagemanager.h"
 #include "releasecatalog.h"
 
+#include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -127,6 +128,10 @@ void UpdateChecker::part(const QString &kind, const QJsonObject &index)
         QStringList files;
         QStringList versions;
         for (const auto &info : m_languages->pluginInfos()) {
+            // Already downloaded and waiting for a restart: not an update to offer again.
+            if (QFileInfo::exists(QDir(LanguageManager::userPluginDirectory())
+                                      .filePath(QFileInfo(info.filePath).fileName() + QStringLiteral(".pending"))))
+                continue;
             files.push_back(QFileInfo(info.filePath).fileName());
             versions.push_back(info.version);
         }
@@ -135,6 +140,7 @@ void UpdateChecker::part(const QString &kind, const QJsonObject &index)
         QStringList ids;
         QStringList versions;
         for (const auto &info : m_extensions->installedExtensions()) {
+            if (info.pendingRestart) continue;      // staged update waiting for a restart
             ids.push_back(info.id);
             versions.push_back(info.version);
         }
