@@ -218,6 +218,32 @@ QList<CodeDiagnostic> bracketDiagnostics(const QString &blanked)
     return result;
 }
 
+QList<CodeSymbol> braceSymbols(const QString &blanked, const QList<SymbolPattern> &patterns)
+{
+    QList<CodeSymbol> symbols;
+    const QStringList lines = blanked.split(QLatin1Char('\n'));
+    int depth = 0;
+    QList<int> containers;
+    for (int line = 0; line < lines.size(); ++line) {
+        const QString &text = lines.at(line);
+        while (!containers.isEmpty() && depth <= containers.back()) containers.removeLast();
+        for (const SymbolPattern &pattern : patterns) {
+            if (pattern.insideContainer && (containers.isEmpty() || depth != containers.back() + 1)) continue;
+            const auto match = pattern.regex.match(text);
+            if (!match.hasMatch()) continue;
+            symbols.push_back({match.captured(1), pattern.kind, line,
+                               static_cast<int>(match.capturedStart(1)), depth});
+            if (pattern.container) containers.push_back(depth);
+            break;
+        }
+        for (const QChar ch : text) {
+            if (ch == QLatin1Char('{')) ++depth;
+            else if (ch == QLatin1Char('}')) depth = qMax(0, depth - 1);
+        }
+    }
+    return symbols;
+}
+
 int IndentDepth::depthFor(int indent)
 {
     while (!m_stack.isEmpty() && m_stack.back() >= indent) m_stack.removeLast();

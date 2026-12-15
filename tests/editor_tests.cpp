@@ -8,6 +8,10 @@
 #include "extension_api.h"
 #include "gdbmi.h"
 #include "textreplace.h"
+#include "projecttasks.h"
+#include "quickfixes.h"
+#include "settingsbackup.h"
+#include "updatechecker.h"
 #include "projectsearchwidget.h"
 #include "pluginmanagerdialog.h"
 #include "projectexplorer.h"
@@ -173,6 +177,14 @@ private slots:
     void markdownPreviewExtensionRendersActiveDocument();
     void gdbMiParserDecodesRecords();
     void dockCanOpenAsLargeEditorTab();
+    void systemLanguagePluginsProvideSupport();
+    void projectTasksAreDiscoveredAndParsed();
+    void quickFixesRepairCommonProblems();
+    void multipleCursorsEditTogether();
+    void minimapFollowsSettingAndDraws();
+    void updateCheckerComparesVersions();
+    void settingsBackupRoundTrips();
+    void settingsDialogExposesNewFeatures();
     void cppDebuggerDrivesGdbEndToEnd();
     void codeTidyFormatsDocumentAndSave();
     void extensionManagerShowsManifestControls();
@@ -2514,6 +2526,436 @@ void EditorTests::dockCanOpenAsLargeEditorTab()
     QCOMPARE(window.editorTabs()->count(), before);
     QCOMPARE(dock->widget(), content);
     QVERIFY(dock->isVisible());
+}
+
+void EditorTests::systemLanguagePluginsProvideSupport()
+{
+    LanguageManager manager;
+    manager.loadDefaultPlugins();
+    QCOMPARE(manager.languageForFile(QStringLiteral("a.ts")), QStringLiteral("TypeScript"));
+    QCOMPARE(manager.languageForFile(QStringLiteral("a.tsx")), QStringLiteral("TypeScript"));
+    QCOMPARE(manager.languageForFile(QStringLiteral("a.rs")), QStringLiteral("Rust"));
+    QCOMPARE(manager.languageForFile(QStringLiteral("a.go")), QStringLiteral("Go"));
+
+    const auto names = [](const QList<CodeSymbol> &symbols) {
+        QStringList out;
+        for (const auto &symbol : symbols) out << symbol.kind + QLatin1Char(':') + symbol.name;
+        return out;
+    };
+    const QStringList ts = names(manager.documentSymbols(QStringLiteral("a.ts"), QStringLiteral(
+        "interface Shape {\n}\nclass Circle {\n  area(): number {\n    return 1;\n  }\n}\n"
+        "export function make(): Circle {}\nconst f = (x: number): number => x;\ntype Id = string;\nenum Color { Red }\n")));
+    QCOMPARE(ts, (QStringList{"interface:Shape", "class:Circle", "method:area", "function:make",
+                              "function:f", "type:Id", "enum:Color"}));
+    QCOMPARE(manager.commentSyntax(QStringLiteral("a.ts")).line, QStringLiteral("//"));
+    QVERIFY(!manager.diagnostics(QStringLiteral("a.ts"), QStringLiteral("function f() {\n  g(1;\n}\n")).isEmpty());
+
+    const QStringList rust = names(manager.documentSymbols(QStringLiteral("a.rs"), QStringLiteral(
+        "struct Point {\n    x: i32,\n}\nimpl Point {\n    pub fn new() -> Self {\n        Point { x: 0 }\n    }\n}\nfn main() {}\n")));
+    QCOMPARE(rust, (QStringList{"struct:Point", "class:Point", "method:new", "function:main"}));
+    // Lifetimes and char literals must not confuse bracket checking.
+    QVERIFY(manager.diagnostics(QStringLiteral("a.rs"), QStringLiteral(
+        "fn f<'a>(x: &'a str) -> char {\n    let c = '{';\n    c\n}\n")).isEmpty());
+    auto *rustBuild = manager.buildProvider(QStringLiteral("a.rs"));
+    QVERIFY(rustBuild != nullptr);
+    const auto rustProblems = rustBuild->parseBuildOutput(QStringLiteral(
+        "error[E0425]: cannot find value `y` in this scope\n --> src/main.rs:3:5\n  |\n3 |     y\n  |     ^ not found\n\n"
+        "warning: unused variable: `z`\n --> src/main.rs:7:9\n\nerror: aborting due to 1 previous error\n"),
+        QStringLiteral("C:/proj"));
+    QCOMPARE(rustProblems.size(), 2);
+    QCOMPARE(rustProblems.at(0).line, 3);
+    QCOMPARE(rustProblems.at(0).column, 5);
+    QVERIFY(rustProblems.at(0).severity == DiagnosticSeverity::Error);
+    QVERIFY(rustProblems.at(1).severity == DiagnosticSeverity::Warning);
+    QVERIFY(rustProblems.at(0).filePath.endsWith(QStringLiteral("src/main.rs")));
+
+    const QStringList go = names(manager.documentSymbols(QStringLiteral("a.go"), QStringLiteral(
+        "package main\n\nfunc main() {\n}\n\ntype Server struct {\n}\n\nfunc (s *Server) Start() {\n}\n")));
+    QCOMPARE(go, (QStringList{"function:main", "struct:Server", "method:Start"}));
+    auto *goBuild = manager.buildProvider(QStringLiteral("a.go"));
+    QVERIFY(goBuild != nullptr);
+    const auto goProblems = goBuild->parseBuildOutput(QStringLiteral("# cmd\n./main.go:5:2: undefined: x\n"),
+                                                      QStringLiteral("C:/proj"));
+    QCOMPARE(goProblems.size(), 1);
+    QCOMPARE(goProblems.first().line, 5);
+}
+
+void EditorTests::projectTasksAreDiscoveredAndParsed()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto write = [&dir](const QString &name, const QByteArray &content) {
+        QFileInfo info(dir.filePath(name));
+        QDir().mkpath(info.absolutePath());
+        QFile file(info.absoluteFilePath());
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(content);
+    };
+    write(QStringLiteral("CMakeLists.txt"), "project(x)\n");
+    write(QStringLiteral("package.json"), "{\"scripts\":{\"build\":\"tsc\",\"start\":\"node .\",\"lint\":\"eslint .\"}}");
+    write(QStringLiteral(".nativestudio/tasks.json"),
+          "{\"tasks\":[{\"label\":\"Custom\",\"command\":\"echo\",\"args\":[\"hi there\"],\"cwd\":\"sub\",\"group\":\"Build\"}]}");
+
+    QString error;
+    const auto tasks = ProjectTasks::discover(dir.path(), &error);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QStringList labels;
+    for (const auto &task : tasks) labels << task.label;
+    QCOMPARE(labels.first(), QStringLiteral("Custom"));      // explicit tasks win
+    QVERIFY(labels.contains(QStringLiteral("CMake: Build")));
+    QVERIFY(labels.contains(QStringLiteral("npm run build")));
+    QVERIFY(labels.contains(QStringLiteral("npm run lint")));
+    QCOMPARE(tasks.first().commandLine, QStringLiteral("echo \"hi there\""));
+    QCOMPARE(tasks.first().group, QStringLiteral("build"));
+    QVERIFY(tasks.first().workingDirectory.endsWith(QStringLiteral("/sub")));
+    QVERIFY(ProjectTasks::discover(QString{}).isEmpty());
+
+    write(QStringLiteral(".nativestudio/tasks.json"), "{ not json");
+    QString brokenError;
+    (void)ProjectTasks::discover(dir.path(), &brokenError);
+    QVERIFY(!brokenError.isEmpty());
+
+    const auto problems = ProjectTasks::parseProblems(QStringLiteral(
+        "src/a.cpp:3:5: error: 'x' was not declared in this scope\n"
+        "src/a.cpp:9:1: warning: unused variable 'y'\n"
+        "src/a.cpp:9:1: note: declared here\n"
+        "src/app.ts(12,7): error TS2304: Cannot find name 'foo'.\n"
+        "error[E0308]: mismatched types\n --> src/lib.rs:4:9\n"
+        "./main.go:5:2: undefined: z\n"), QStringLiteral("C:/proj"));
+    QCOMPARE(problems.size(), 5);
+    QCOMPARE(problems.at(0).line, 3);
+    QVERIFY(problems.at(1).severity == DiagnosticSeverity::Warning);
+    QCOMPARE(problems.at(2).line, 12);
+    QCOMPARE(problems.at(3).column, 9);
+    QVERIFY(problems.at(4).filePath.endsWith(QStringLiteral("main.go")));
+}
+
+void EditorTests::quickFixesRepairCommonProblems()
+{
+    using namespace QuickFixes;
+    QCOMPARE(standardHeaderFor(QStringLiteral("cout")), QStringLiteral("<iostream>"));
+    QCOMPARE(standardHeaderFor(QStringLiteral("nonsense")), QString{});
+
+    const QString cpp = QStringLiteral("#include <iostream>\n\nint main() {\n    std::vector<int> v\n    return 0;\n}\n");
+    // Missing header: inserted after the last #include.
+    auto fixes = forDiagnostic(QStringLiteral("a.cpp"), QStringLiteral("'vector' is not a member of 'std'"),
+                               3, 9, 1, cpp);
+    QCOMPARE(fixes.size(), 1);
+    QCOMPARE(fixes.first().title, QStringLiteral("Add #include <vector>"));
+    QTextDocument doc(cpp);
+    QVERIFY(apply(&doc, fixes.first()));
+    QVERIFY(doc.toPlainText().startsWith(QStringLiteral("#include <iostream>\n#include <vector>\n")));
+    // Already included: nothing to offer.
+    QVERIFY(forDiagnostic(QStringLiteral("a.cpp"), QStringLiteral("'vector' is not a member of 'std'"), 3, 9, 1,
+                          QStringLiteral("#include <vector>\nint x;\n")).isEmpty());
+    // Not C++: no include fix.
+    QVERIFY(forDiagnostic(QStringLiteral("a.py"), QStringLiteral("'vector' is not a member of 'std'"), 0, 0, 1, cpp).isEmpty());
+
+    // GCC reports the next token; the semicolon belongs at the end of the previous line.
+    fixes = forDiagnostic(QStringLiteral("a.cpp"), QStringLiteral("expected ';' before 'return'"), 4, 4, 1, cpp);
+    QCOMPARE(fixes.size(), 1);
+    QTextDocument semi(cpp);
+    QVERIFY(apply(&semi, fixes.first()));
+    QVERIFY(semi.toPlainText().contains(QStringLiteral("std::vector<int> v;\n    return 0;")));
+
+    // "did you mean" becomes a rename.
+    const QString typo = QStringLiteral("int main() {\n    prinft(1);\n}\n");
+    fixes = forDiagnostic(QStringLiteral("a.cpp"), QStringLiteral("'prinft' was not declared in this scope; did you mean 'printf'?"),
+                          1, 4, 6, typo);
+    QCOMPARE(fixes.size(), 1);
+    QCOMPARE(fixes.first().title, QStringLiteral("Change 'prinft' to 'printf'"));
+    QTextDocument renamed(typo);
+    QVERIFY(apply(&renamed, fixes.first()));
+    QVERIFY(renamed.toPlainText().contains(QStringLiteral("printf(1);")));
+    QVERIFY(renamed.toPlainText().contains(QStringLiteral("int main()")));
+
+    // Brackets: remove an extra closer / close an unclosed paren.
+    fixes = forDiagnostic(QStringLiteral("a.js"), QStringLiteral("Unmatched ')'"), 0, 4, 1, QStringLiteral("f(1));\n"));
+    QCOMPARE(fixes.size(), 1);
+    QTextDocument brackets(QStringLiteral("f(1));\n"));
+    QVERIFY(apply(&brackets, fixes.first()));
+    QCOMPARE(brackets.toPlainText(), QStringLiteral("f(1);\n"));
+    fixes = forDiagnostic(QStringLiteral("a.js"), QStringLiteral("Unclosed '('"), 0, 1, 1, QStringLiteral("f(1;\n"));
+    QVERIFY(fixes.size() >= 1);
+    QTextDocument unclosed(QStringLiteral("f(1;\n"));
+    QVERIFY(apply(&unclosed, fixes.first()));
+    QVERIFY(unclosed.toPlainText().startsWith(QStringLiteral("f(1;)")) || unclosed.toPlainText().startsWith(QStringLiteral("f(1;")));
+
+    // HTML: close a tag, remove a stray closing tag.
+    fixes = forDiagnostic(QStringLiteral("a.html"), QStringLiteral("<span> is never closed"), 0, 5, 1,
+                          QStringLiteral("<div><span>x</div>"));
+    QCOMPARE(fixes.size(), 1);
+    QTextDocument html(QStringLiteral("<div><span>x</div>"));
+    QVERIFY(apply(&html, fixes.first()));
+    QVERIFY(html.toPlainText().endsWith(QStringLiteral("\n</span>")));
+    fixes = forDiagnostic(QStringLiteral("a.html"), QStringLiteral("Unexpected closing tag </b>"), 0, 3, 4,
+                          QStringLiteral("<i></b></i>"));
+    QCOMPARE(fixes.size(), 1);
+    QTextDocument stray(QStringLiteral("<i></b></i>"));
+    QVERIFY(apply(&stray, fixes.first()));
+    QCOMPARE(stray.toPlainText(), QStringLiteral("<i></i>"));
+
+    // Out-of-range edits are refused and leave the document untouched.
+    QTextDocument small(QStringLiteral("a"));
+    QVERIFY(!apply(&small, Fix{QStringLiteral("bad"), {{5, 0, 0, QStringLiteral("x")}}}));
+    QCOMPARE(small.toPlainText(), QStringLiteral("a"));
+
+    // Unrelated messages offer nothing.
+    QVERIFY(forDiagnostic(QStringLiteral("a.cpp"), QStringLiteral("something else"), 0, 0, 1, cpp).isEmpty());
+}
+
+void EditorTests::multipleCursorsEditTogether()
+{
+    ApplicationSettingsGuard settingsGuard;
+    CodeEditor editor;
+    editor.resize(500, 300);
+    editor.show();
+    editor.setPlainText(QStringLiteral("foo bar\nfoo baz\nfoo qux\n"));
+    QTextCursor start = editor.textCursor();
+    start.setPosition(1);
+    editor.setTextCursor(start);
+
+    editor.addNextOccurrence();                       // first press selects the word
+    QCOMPARE(editor.textCursor().selectedText(), QStringLiteral("foo"));
+    QCOMPARE(editor.cursorCount(), 1);
+    editor.addNextOccurrence();
+    editor.addNextOccurrence();
+    QCOMPARE(editor.cursorCount(), 3);
+    editor.addNextOccurrence();                       // wraps; every occurrence is already selected
+    QCOMPARE(editor.cursorCount(), 3);
+
+    QTest::keyClicks(&editor, QStringLiteral("X"));
+    QCOMPARE(editor.toPlainText(), QStringLiteral("X bar\nX baz\nX qux\n"));
+    QCOMPARE(editor.cursorCount(), 3);
+    QTest::keyClick(&editor, Qt::Key_Backspace);
+    QCOMPARE(editor.toPlainText(), QStringLiteral(" bar\n baz\n qux\n"));
+    QTest::keyClicks(&editor, QStringLiteral("ok"));
+    QCOMPARE(editor.toPlainText(), QStringLiteral("ok bar\nok baz\nok qux\n"));
+    QTest::keyClick(&editor, Qt::Key_End);            // moving applies to every cursor
+    QTest::keyClicks(&editor, QStringLiteral("!"));
+    QCOMPARE(editor.toPlainText(), QStringLiteral("ok bar!\nok baz!\nok qux!\n"));
+    editor.document()->undo();                        // one edit block per keystroke
+    QCOMPARE(editor.toPlainText(), QStringLiteral("ok bar\nok baz\nok qux\n"));
+    QTest::keyClick(&editor, Qt::Key_Escape);
+    QCOMPARE(editor.cursorCount(), 1);
+    QTest::keyClicks(&editor, QStringLiteral("Z"));   // single cursor again
+    QCOMPARE(editor.toPlainText().count(QLatin1Char('Z')), 1);
+
+    // Cursors above/below keep the column; Enter keeps indentation on every line.
+    editor.setPlainText(QStringLiteral("ab\ncd\nef"));
+    QTextCursor mid = editor.textCursor();
+    mid.setPosition(1);
+    editor.setTextCursor(mid);
+    editor.addCursorVertically(1);
+    editor.addCursorVertically(1);
+    QCOMPARE(editor.cursorCount(), 3);
+    QTest::keyClicks(&editor, QStringLiteral("!"));
+    QCOMPARE(editor.toPlainText(), QStringLiteral("a!b\nc!d\ne!f"));
+    editor.clearExtraCursors();
+    QCOMPARE(editor.cursorCount(), 1);
+
+    editor.setPlainText(QStringLiteral("a b a b a"));
+    QTextCursor word = editor.textCursor();
+    word.setPosition(0);
+    editor.setTextCursor(word);
+    editor.selectAllOccurrences();
+    QCOMPARE(editor.cursorCount(), 3);
+    // Overlapping cursors collapse into one.
+    editor.clearExtraCursors();
+    editor.addCursorAtPosition(3);
+    editor.addCursorAtPosition(3);                    // clicking an extra caret again removes it
+    QCOMPARE(editor.cursorCount(), 1);
+
+    // The setting switches the feature off.
+    QSettings settings;
+    settings.setValue(QStringLiteral("editor/multiCursor"), false);
+    editor.reloadSettings();
+    editor.addCursorAtPosition(2);
+    QCOMPARE(editor.cursorCount(), 1);
+    settings.remove(QStringLiteral("editor/multiCursor"));
+    editor.reloadSettings();
+}
+
+void EditorTests::minimapFollowsSettingAndDraws()
+{
+    ApplicationSettingsGuard settingsGuard;
+    CodeEditor editor;
+    editor.resize(700, 400);
+    editor.setPlainText(QStringLiteral("int main() {\n    return 0;\n}\n"));
+    editor.show();
+    auto *mini = editor.findChild<QWidget *>(QStringLiteral("miniMap"));
+    QVERIFY(mini != nullptr);
+    QTRY_VERIFY(mini->isVisible());
+    QVERIFY(mini->width() >= 80);
+    QVERIFY(mini->x() >= editor.viewport()->geometry().right());
+    const QImage image = mini->grab().toImage();
+    QVERIFY(!image.isNull());
+    const qreal scale = image.devicePixelRatio();   // grab() is device-pixel sized on scaled displays
+    QVERIFY(image.pixel(static_cast<int>(6 * scale), static_cast<int>(1 * scale))
+            != image.pixel(static_cast<int>((mini->width() - 6) * scale), static_cast<int>(1 * scale)));   // text bar vs background
+
+    QSettings settings;
+    settings.setValue(QStringLiteral("editor/minimap"), false);
+    editor.reloadSettings();
+    QVERIFY(!mini->isVisible());
+    settings.setValue(QStringLiteral("editor/minimap"), true);
+    editor.reloadSettings();
+    QTRY_VERIFY(mini->isVisible());
+    settings.remove(QStringLiteral("editor/minimap"));
+
+    // The folding setting hides fold start markers and unfolds everything.
+    editor.setPlainText(QStringLiteral("def f():\n    a = 1\n    b = 2\nx = 1\n"));
+    editor.toggleFoldAtLine(1);
+    QVERIFY(editor.isFolded(1));
+    settings.setValue(QStringLiteral("editor/folding"), false);
+    editor.reloadSettings();
+    QVERIFY(!editor.isFolded(1));
+    editor.toggleFoldAtLine(1);
+    QVERIFY(!editor.isFolded(1));
+    settings.remove(QStringLiteral("editor/folding"));
+    editor.reloadSettings();
+}
+
+void EditorTests::updateCheckerComparesVersions()
+{
+    const QString platform = ReleaseCatalog::platformKey();
+    const auto binary = [&platform](const QString &file) {
+        QJsonObject entry;
+        entry.insert(QStringLiteral("file"), file);
+        QJsonObject binaries;
+        binaries.insert(platform, entry);
+        return binaries;
+    };
+    const auto plugin = [&](const QString &name, const QString &version, const QString &file) {
+        QJsonObject object;
+        object.insert(QStringLiteral("name"), name);
+        object.insert(QStringLiteral("version"), version);
+        object.insert(QStringLiteral("binaries"), binary(file));
+        return object;
+    };
+    QJsonObject pluginIndex;
+    pluginIndex.insert(QStringLiteral("plugins"), QJsonArray{
+        plugin(QStringLiteral("C++"), QStringLiteral("1.5.0"), QStringLiteral("language_cpp-") + platform + QStringLiteral(".dll")),
+        plugin(QStringLiteral("Python"), QStringLiteral("2.2.0"), QStringLiteral("language_python-") + platform + QStringLiteral(".dll")),
+        plugin(QStringLiteral("Go"), QStringLiteral("1.0.0"), QStringLiteral("language_go-") + platform + QStringLiteral(".dll"))});
+    const auto plugins = UpdateChecker::comparePlugins(pluginIndex,
+        {QStringLiteral("language_cpp.dll"), QStringLiteral("language_python.dll")},
+        {QStringLiteral("1.4.0"), QStringLiteral("2.2.0")});
+    QCOMPARE(plugins.plugins.size(), 1);              // only C++ is newer; Go is not installed
+    QVERIFY(plugins.plugins.first().contains(QStringLiteral("1.4.0")));
+    QVERIFY(plugins.plugins.first().contains(QStringLiteral("1.5.0")));
+
+    QJsonObject extensionIndex;
+    const auto extension = [&](const QString &id, const QString &version) {
+        QJsonObject object;
+        object.insert(QStringLiteral("id"), id);
+        object.insert(QStringLiteral("name"), id);
+        object.insert(QStringLiteral("version"), version);
+        object.insert(QStringLiteral("binaries"), binary(id + QStringLiteral(".dll")));
+        return object;
+    };
+    QJsonObject noBinary = extension(QStringLiteral("c"), QStringLiteral("9.0.0"));
+    noBinary.remove(QStringLiteral("binaries"));
+    extensionIndex.insert(QStringLiteral("extensions"), QJsonArray{
+        extension(QStringLiteral("a"), QStringLiteral("1.2.0")), extension(QStringLiteral("b"), QStringLiteral("1.0.0")), noBinary});
+    const auto extensions = UpdateChecker::compareExtensions(extensionIndex,
+        {QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c")},
+        {QStringLiteral("1.1.0"), QStringLiteral("1.0.0"), QStringLiteral("1.0.0")});
+    QCOMPARE(extensions.extensions.size(), 1);
+    QVERIFY(ReleaseCatalog::isNewerVersion(QStringLiteral("v1.10.0"), QStringLiteral("1.9.0")));
+    QVERIFY(!ReleaseCatalog::isNewerVersion(QStringLiteral("1.0.0"), QStringLiteral("1.0.0")));
+}
+
+void EditorTests::settingsBackupRoundTrips()
+{
+    ApplicationSettingsGuard settingsGuard;
+    QSettings settings;
+    settings.setValue(QStringLiteral("editor/fontSize"), 14);
+    settings.setValue(QStringLiteral("editor/wordWrap"), true);
+    settings.setValue(QStringLiteral("editor/fontFamily"), QStringLiteral("Consolas"));
+    settings.setValue(QStringLiteral("keybindings/saveAction"), QStringLiteral("Ctrl+Alt+S"));
+    settings.setValue(QStringLiteral("plugins/disabled"), QStringList{QStringLiteral("language_x.dll")});
+    settings.setValue(QStringLiteral("updates/lastCheck"), QStringLiteral("today"));
+    settings.setValue(QStringLiteral("window/geometry"), QStringLiteral("blob"));
+    QVERIFY(SettingsBackup::isBackedUpKey(QStringLiteral("editor/fontSize")));
+    QVERIFY(!SettingsBackup::isBackedUpKey(QStringLiteral("updates/lastCheck")));
+    QVERIFY(!SettingsBackup::isBackedUpKey(QStringLiteral("window/geometry")));
+    QVERIFY(!SettingsBackup::isBackedUpKey(QStringLiteral("evil/key")));
+
+    const QJsonObject document = SettingsBackup::exportSettings(settings,
+        {QStringLiteral("C++")}, {QStringLiteral("dev.nativestudio.git")});
+    const QJsonObject values = document.value(QStringLiteral("settings")).toObject();
+    QVERIFY(values.contains(QStringLiteral("editor/fontSize")));
+    QVERIFY(values.contains(QStringLiteral("keybindings/saveAction")));
+    QVERIFY(!values.contains(QStringLiteral("updates/lastCheck")));
+    QVERIFY(!values.contains(QStringLiteral("window/geometry")));
+    QCOMPARE(document.value(QStringLiteral("extensions")).toArray().first().toString(),
+             QStringLiteral("dev.nativestudio.git"));
+
+    settings.setValue(QStringLiteral("editor/fontSize"), 9);
+    settings.setValue(QStringLiteral("editor/wordWrap"), false);
+    settings.remove(QStringLiteral("plugins/disabled"));
+    QJsonObject tampered = document;
+    QJsonObject tamperedValues = values;
+    tamperedValues.insert(QStringLiteral("evil/key"), QStringLiteral("x"));
+    tamperedValues.insert(QStringLiteral("editor/nested"), QJsonObject{{QStringLiteral("a"), 1}});
+    tampered.insert(QStringLiteral("settings"), tamperedValues);
+    const auto result = SettingsBackup::importSettings(settings, tampered);
+    QVERIFY2(result.ok(), qPrintable(result.error));
+    QCOMPARE(result.skipped, 2);
+    QCOMPARE(settings.value(QStringLiteral("editor/fontSize")).toInt(), 14);
+    QVERIFY(settings.value(QStringLiteral("editor/wordWrap")).toBool());
+    QCOMPARE(settings.value(QStringLiteral("plugins/disabled")).toStringList(),
+             QStringList{QStringLiteral("language_x.dll")});
+    QVERIFY(!settings.contains(QStringLiteral("evil/key")));
+    QCOMPARE(result.extensions, QStringList{QStringLiteral("dev.nativestudio.git")});
+
+    QVERIFY(!SettingsBackup::importSettings(settings, QJsonObject{}).ok());
+    QJsonObject newer = document;
+    newer.insert(QStringLiteral("schema"), 99);
+    QVERIFY(!SettingsBackup::importSettings(settings, newer).ok());
+
+    for (const char *key : {"editor/fontSize", "editor/wordWrap", "editor/fontFamily", "keybindings/saveAction",
+                            "plugins/disabled", "updates/lastCheck", "window/geometry"})
+        settings.remove(QString::fromLatin1(key));
+}
+
+void EditorTests::settingsDialogExposesNewFeatures()
+{
+    ApplicationSettingsGuard settingsGuard;
+    SettingsDialog dialog(nullptr, nullptr);
+    QStringList pages;
+    auto *categories = dialog.findChild<QListWidget *>(QStringLiteral("settingsCategories"));
+    QVERIFY(categories != nullptr);
+    for (int i = 0; i < categories->count(); ++i) pages << categories->item(i)->text();
+    for (const QString &expected : {QStringLiteral("Tasks"), QStringLiteral("Updates"), QStringLiteral("Backup & Sync")})
+        QVERIFY2(pages.contains(expected), qPrintable(pages.join(QLatin1Char(','))));
+    for (const char *name : {"editorMinimapSetting", "editorBreadcrumbsSetting", "editorFoldingSetting",
+                             "editorBracketMatchingSetting", "editorMultiCursorSetting", "editorInsertSpacesSetting",
+                             "tasksSaveFirstSetting", "tasksShowOutputSetting", "tasksShowProblemsSetting",
+                             "updatesAutoSetting", "settingsExport", "settingsImport", "settingsCheckUpdates"})
+        QVERIFY2(dialog.findChild<QWidget *>(QString::fromLatin1(name)) != nullptr, name);
+    auto *minimap = dialog.findChild<QCheckBox *>(QStringLiteral("editorMinimapSetting"));
+    auto *tasksOutput = dialog.findChild<QCheckBox *>(QStringLiteral("tasksShowOutputSetting"));
+    auto *frequency = dialog.findChild<QComboBox *>(QStringLiteral("updatesFrequencySetting"));
+    QVERIFY(minimap->isChecked());
+    minimap->setChecked(false);
+    tasksOutput->setChecked(false);
+    frequency->setCurrentIndex(frequency->findData(QStringLiteral("weekly")));
+    QMetaObject::invokeMethod(&dialog, "accept");
+    QSettings settings;
+    QVERIFY(!settings.value(QStringLiteral("editor/minimap")).toBool());
+    QVERIFY(!settings.value(QStringLiteral("tasks/showOutput")).toBool());
+    QCOMPARE(settings.value(QStringLiteral("updates/frequency")).toString(), QStringLiteral("weekly"));
+    for (const char *key : {"editor/minimap", "editor/breadcrumbs", "editor/folding", "editor/bracketMatching",
+                            "editor/multiCursor", "editor/insertSpaces", "tasks/saveBeforeRun", "tasks/showOutput",
+                            "tasks/showProblems", "updates/autoCheck", "updates/frequency"})
+        settings.remove(QString::fromLatin1(key));
+    // "Restore defaults" brings the new options back to their defaults.
+    SettingsDialog again(nullptr, nullptr);
+    again.findChild<QCheckBox *>(QStringLiteral("editorMinimapSetting"))->setChecked(false);
+    QMetaObject::invokeMethod(&again, "restoreDefaults");
+    QVERIFY(again.findChild<QCheckBox *>(QStringLiteral("editorMinimapSetting"))->isChecked());
 }
 
 QTEST_MAIN(EditorTests)

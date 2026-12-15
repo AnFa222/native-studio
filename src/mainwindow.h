@@ -8,6 +8,8 @@
 
 #include "languageplugin.h"
 
+struct ProjectTask;
+class UpdateChecker;
 class CodeEditor;
 class QAction;
 class QDragEnterEvent;
@@ -86,6 +88,11 @@ private slots:
     void chooseFile();
     void chooseProject();
     void closeProject();
+    void runProjectTask();
+    void configureTasks();
+    void terminateTask();
+    void checkForUpdates(bool userInitiated);
+    void showQuickFixes(CodeEditor *editor, int line);
     bool saveCurrentFile();
     bool saveCurrentFileAs();
     void closeTab(int index);
@@ -221,6 +228,12 @@ private:
     QToolButton *m_languageStatus = nullptr;
     QAction *m_buildAction = nullptr;
     QProcess *m_buildProcess = nullptr;
+    QProcess *m_taskProcess = nullptr;
+    UpdateChecker *m_updateChecker = nullptr;
+    QToolButton *m_updatesButton = nullptr;
+    QAction *m_terminateTaskAction = nullptr;
+    void startTask(const ProjectTask &task);
+    int quickPick(const QString &title, const QStringList &items, const QString &placeholder = {});
     QList<BuildProblem> m_buildProblems;
     QDockWidget *m_outputDock = nullptr;
     QPlainTextEdit *m_outputView = nullptr;

@@ -4,12 +4,17 @@
 #include "extensionmanagerdialog.h"
 #include "languagemanager.h"
 #include "pluginmanagerdialog.h"
+#include "settingsbackup.h"
 
 #include <QApplication>
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QFile>
+#include <QFileDialog>
+#include <QJsonDocument>
+#include <QMessageBox>
 #include <QFontComboBox>
 #include <QFontDatabase>
 #include <QFormLayout>
@@ -109,6 +114,21 @@ SettingsDialog::SettingsDialog(LanguageManager *languages, ExtensionManager *ext
     m_lineNumbers = new QCheckBox(tr("Show line numbers"), editorPage);
     m_lineNumbers->setObjectName(QStringLiteral("editorLineNumbersSetting"));
     m_lineNumbers->setChecked(settings.value(QStringLiteral("editor/lineNumbers"), true).toBool());
+    const auto makeCheck = [&](const QString &text, const char *name, const char *key, bool fallback) {
+        auto *box = new QCheckBox(text, editorPage);
+        box->setObjectName(QString::fromLatin1(name));
+        box->setChecked(settings.value(QString::fromLatin1(key), fallback).toBool());
+        return box;
+    };
+    m_insertSpaces = makeCheck(tr("Insert spaces instead of tabs"), "editorInsertSpacesSetting", "editor/insertSpaces", false);
+    m_minimap = makeCheck(tr("Show minimap"), "editorMinimapSetting", "editor/minimap", true);
+    m_breadcrumbs = makeCheck(tr("Show breadcrumbs (file path and current symbol)"), "editorBreadcrumbsSetting",
+                              "editor/breadcrumbs", true);
+    m_folding = makeCheck(tr("Enable code folding"), "editorFoldingSetting", "editor/folding", true);
+    m_bracketMatching = makeCheck(tr("Highlight matching brackets"), "editorBracketMatchingSetting",
+                                  "editor/bracketMatching", true);
+    m_multiCursor = makeCheck(tr("Allow multiple cursors (Ctrl+D, Alt+click)"), "editorMultiCursorSetting",
+                              "editor/multiCursor", true);
     m_autoSave = new QCheckBox(tr("Automatically save named files after changes"), editorPage);
     m_autoSave->setObjectName(QStringLiteral("editorAutoSaveSetting"));
     m_autoSave->setChecked(settings.value(QStringLiteral("editor/autoSave"), false).toBool());
@@ -127,12 +147,20 @@ SettingsDialog::SettingsDialog(LanguageManager *languages, ExtensionManager *ext
     editorForm->addRow(QString{}, m_autoClosePairs);
     editorForm->addRow(QString{}, m_autoIndent);
     editorForm->addRow(QString{}, m_lineNumbers);
+    editorForm->addRow(QString{}, m_insertSpaces);
+    editorForm->addRow(QString{}, m_minimap);
+    editorForm->addRow(QString{}, m_breadcrumbs);
+    editorForm->addRow(QString{}, m_folding);
+    editorForm->addRow(QString{}, m_bracketMatching);
+    editorForm->addRow(QString{}, m_multiCursor);
     editorForm->addRow(QString{}, m_autoSave);
     editorForm->addRow(tr("Autosave delay:"), m_autoSaveDelay);
     editorLayout->addLayout(editorForm);
     editorLayout->addStretch();
     addPage(tr("Text Editor"), {tr("font"), tr("tab"), tr("wrap"), tr("indent"), tr("bracket"),
-                                 tr("quote"), tr("line number"), tr("autosave"), tr("delay")}, editorPage);
+                                 tr("quote"), tr("line number"), tr("autosave"), tr("delay"), tr("minimap"),
+                                 tr("breadcrumbs"), tr("fold"), tr("folding"), tr("bracket"),
+                                 tr("multi cursor"), tr("spaces"), tr("tabs")}, editorPage);
 
     auto *terminalPage = new QWidget(m_pages);
     auto *terminalLayout = new QVBoxLayout(terminalPage);
@@ -195,6 +223,133 @@ SettingsDialog::SettingsDialog(LanguageManager *languages, ExtensionManager *ext
     terminalLayout->addStretch();
     addPage(tr("Terminal"), {tr("shell"), tr("font"), tr("text color"), tr("background")},
             terminalPage);
+
+    // ---- Tasks
+    auto *tasksPage = new QWidget(m_pages);
+    auto *tasksLayout = new QVBoxLayout(tasksPage);
+    tasksLayout->addWidget(heading(tr("Tasks & Run"), tasksPage));
+    auto *tasksNote = new QLabel(tr("Tasks come from Run → Configure Tasks… (.nativestudio/tasks.json) and are "
+                                    "detected from CMake, Make, Cargo, Go and npm projects."), tasksPage);
+    tasksNote->setWordWrap(true);
+    tasksLayout->addWidget(tasksNote);
+    const auto makeTaskCheck = [&](const QString &text, const char *name, const char *key, bool fallback) {
+        auto *box = new QCheckBox(text, tasksPage);
+        box->setObjectName(QString::fromLatin1(name));
+        box->setChecked(settings.value(QString::fromLatin1(key), fallback).toBool());
+        tasksLayout->addWidget(box);
+        return box;
+    };
+    m_tasksSaveFirst = makeTaskCheck(tr("Save modified files before running a task"), "tasksSaveFirstSetting",
+                                     "tasks/saveBeforeRun", true);
+    m_tasksShowOutput = makeTaskCheck(tr("Show the Output panel when a task starts"), "tasksShowOutputSetting",
+                                      "tasks/showOutput", true);
+    m_tasksShowProblems = makeTaskCheck(tr("Show the Problems panel when a task fails"), "tasksShowProblemsSetting",
+                                        "tasks/showProblems", true);
+    tasksLayout->addStretch();
+    addPage(tr("Tasks"), {tr("run"), tr("build"), tr("task"), tr("output"), tr("problems"), tr("cmake"), tr("npm")},
+            tasksPage);
+
+    // ---- Updates
+    auto *updatesPage = new QWidget(m_pages);
+    auto *updatesLayout = new QVBoxLayout(updatesPage);
+    updatesLayout->addWidget(heading(tr("Updates"), updatesPage));
+    m_updatesAuto = new QCheckBox(tr("Check for plugin and extension updates automatically"), updatesPage);
+    m_updatesAuto->setObjectName(QStringLiteral("updatesAutoSetting"));
+    m_updatesAuto->setChecked(settings.value(QStringLiteral("updates/autoCheck"), true).toBool());
+    m_updatesFrequency = new QComboBox(updatesPage);
+    m_updatesFrequency->setObjectName(QStringLiteral("updatesFrequencySetting"));
+    m_updatesFrequency->addItem(tr("Every startup"), QStringLiteral("startup"));
+    m_updatesFrequency->addItem(tr("Once a day"), QStringLiteral("daily"));
+    m_updatesFrequency->addItem(tr("Once a week"), QStringLiteral("weekly"));
+    m_updatesFrequency->setCurrentIndex(qMax(0, m_updatesFrequency->findData(
+        settings.value(QStringLiteral("updates/frequency"), QStringLiteral("daily")))));
+    m_updatesFrequency->setEnabled(m_updatesAuto->isChecked());
+    connect(m_updatesAuto, &QCheckBox::toggled, m_updatesFrequency, &QWidget::setEnabled);
+    auto *updatesForm = new QFormLayout;
+    updatesForm->addRow(QString{}, m_updatesAuto);
+    updatesForm->addRow(tr("Check:"), m_updatesFrequency);
+    updatesLayout->addLayout(updatesForm);
+    auto *checkNow = new QPushButton(tr("Check for Updates Now"), updatesPage);
+    checkNow->setObjectName(QStringLiteral("settingsCheckUpdates"));
+    connect(checkNow, &QPushButton::clicked, this, [this] {
+        emit checkForUpdatesRequested();
+        reject();
+    });
+    updatesLayout->addWidget(checkNow, 0, Qt::AlignLeft);
+    updatesLayout->addStretch();
+    addPage(tr("Updates"), {tr("update"), tr("version"), tr("release"), tr("automatic"), tr("check")}, updatesPage);
+
+    // ---- Backup
+    auto *backupPage = new QWidget(m_pages);
+    auto *backupLayout = new QVBoxLayout(backupPage);
+    backupLayout->addWidget(heading(tr("Backup & Sync"), backupPage));
+    auto *backupNote = new QLabel(tr("Export your preferences, keyboard shortcuts and the list of installed plugins "
+                                     "and extensions to a file, and import them on another machine. Window layout "
+                                     "and recent files are not included."), backupPage);
+    backupNote->setWordWrap(true);
+    backupLayout->addWidget(backupNote);
+    auto *exportButton = new QPushButton(tr("Export Settings…"), backupPage);
+    exportButton->setObjectName(QStringLiteral("settingsExport"));
+    auto *importButton = new QPushButton(tr("Import Settings…"), backupPage);
+    importButton->setObjectName(QStringLiteral("settingsImport"));
+    backupLayout->addWidget(exportButton, 0, Qt::AlignLeft);
+    backupLayout->addWidget(importButton, 0, Qt::AlignLeft);
+    backupLayout->addStretch();
+    connect(exportButton, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getSaveFileName(this, tr("Export Settings"),
+            QStringLiteral("native-studio-settings.json"), tr("JSON (*.json)"));
+        if (path.isEmpty()) return;
+        QStringList plugins;
+        QStringList extensions;
+        if (m_languages)
+            for (const auto &info : m_languages->pluginInfos()) plugins.push_back(info.name);
+        if (m_extensions)
+            for (const auto &info : m_extensions->installedExtensions()) extensions.push_back(info.id);
+        QSettings store;
+        const auto document = SettingsBackup::exportSettings(store, plugins, extensions);
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(document).toJson()) < 0) {
+            QMessageBox::warning(this, tr("Export Settings"), tr("Could not write %1").arg(path));
+            return;
+        }
+        QMessageBox::information(this, tr("Export Settings"), tr("Settings exported to %1.").arg(path));
+    });
+    connect(importButton, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, tr("Import Settings"), {}, tr("JSON (*.json)"));
+        if (path.isEmpty()) return;
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            QMessageBox::warning(this, tr("Import Settings"), tr("Could not read %1").arg(path));
+            return;
+        }
+        QByteArray data = file.readAll();
+        if (data.startsWith("\xEF\xBB\xBF")) data.remove(0, 3);
+        QJsonParseError error;
+        const auto document = QJsonDocument::fromJson(data, &error);
+        if (error.error != QJsonParseError::NoError || !document.isObject()) {
+            QMessageBox::warning(this, tr("Import Settings"), tr("This is not a valid settings file."));
+            return;
+        }
+        QSettings store;
+        const auto result = SettingsBackup::importSettings(store, document.object());
+        if (!result.ok()) {
+            QMessageBox::warning(this, tr("Import Settings"), result.error);
+            return;
+        }
+        QStringList missing;
+        if (m_extensions) {
+            QStringList have;
+            for (const auto &info : m_extensions->installedExtensions()) have.push_back(info.id);
+            for (const QString &id : result.extensions) if (!have.contains(id)) missing.push_back(id);
+        }
+        QString message = tr("Imported %1 setting(s).").arg(result.applied);
+        if (!missing.isEmpty())
+            message += tr("\n\nThese extensions were in the backup but are not installed here:\n%1\n\n"
+                          "Install them from Extensions → Extension Store.").arg(missing.join(QLatin1Char('\n')));
+        QMessageBox::information(this, tr("Import Settings"), message);
+        reject();   // close without overwriting the imported values with this dialog's widgets
+    });
+    addPage(tr("Backup & Sync"), {tr("export"), tr("import"), tr("backup"), tr("sync"), tr("transfer")}, backupPage);
 
     auto *pluginsPage = new QWidget(m_pages);
     auto *pluginsLayout = new QVBoxLayout(pluginsPage);
@@ -294,6 +449,17 @@ void SettingsDialog::restoreDefaults()
     m_lineNumbers->setChecked(true);
     m_autoSave->setChecked(false);
     m_autoSaveDelay->setValue(1000);
+    m_insertSpaces->setChecked(false);
+    m_minimap->setChecked(true);
+    m_breadcrumbs->setChecked(true);
+    m_folding->setChecked(true);
+    m_bracketMatching->setChecked(true);
+    m_multiCursor->setChecked(true);
+    m_tasksSaveFirst->setChecked(true);
+    m_tasksShowOutput->setChecked(true);
+    m_tasksShowProblems->setChecked(true);
+    m_updatesAuto->setChecked(true);
+    m_updatesFrequency->setCurrentIndex(m_updatesFrequency->findData(QStringLiteral("daily")));
     m_terminalFont->setCurrentFont(fixedFont);
     m_terminalFontSize->setValue(qMax(8, fixedFont.pointSize()));
     m_terminalFollowTheme->setChecked(true);
@@ -318,6 +484,17 @@ void SettingsDialog::accept()
     settings.setValue(QStringLiteral("editor/lineNumbers"), m_lineNumbers->isChecked());
     settings.setValue(QStringLiteral("editor/autoSave"), m_autoSave->isChecked());
     settings.setValue(QStringLiteral("editor/autoSaveDelayMs"), m_autoSaveDelay->value());
+    settings.setValue(QStringLiteral("editor/insertSpaces"), m_insertSpaces->isChecked());
+    settings.setValue(QStringLiteral("editor/minimap"), m_minimap->isChecked());
+    settings.setValue(QStringLiteral("editor/breadcrumbs"), m_breadcrumbs->isChecked());
+    settings.setValue(QStringLiteral("editor/folding"), m_folding->isChecked());
+    settings.setValue(QStringLiteral("editor/bracketMatching"), m_bracketMatching->isChecked());
+    settings.setValue(QStringLiteral("editor/multiCursor"), m_multiCursor->isChecked());
+    settings.setValue(QStringLiteral("tasks/saveBeforeRun"), m_tasksSaveFirst->isChecked());
+    settings.setValue(QStringLiteral("tasks/showOutput"), m_tasksShowOutput->isChecked());
+    settings.setValue(QStringLiteral("tasks/showProblems"), m_tasksShowProblems->isChecked());
+    settings.setValue(QStringLiteral("updates/autoCheck"), m_updatesAuto->isChecked());
+    settings.setValue(QStringLiteral("updates/frequency"), m_updatesFrequency->currentData());
     settings.setValue(QStringLiteral("terminal/fontFamily"), m_terminalFont->currentFont().family());
     settings.setValue(QStringLiteral("terminal/fontSize"), m_terminalFontSize->value());
     settings.setValue(QStringLiteral("terminal/followTheme"), m_terminalFollowTheme->isChecked());

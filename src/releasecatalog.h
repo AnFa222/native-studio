@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QString>
 #include <QUrl>
+#include <QVersionNumber>
 
 class QNetworkRequest;
 
@@ -26,6 +27,18 @@ constexpr auto IndexAssetName = "index.json";
 {
     if (data.startsWith("\xEF\xBB\xBF")) data.remove(0, 3);
     return data;
+}
+
+// True when `available` is a newer version than `installed` ("v" prefixes are ignored; versions
+// that do not parse are compared for inequality).
+[[nodiscard]] inline bool isNewerVersion(QString available, QString installed)
+{
+    if (available.startsWith(QLatin1Char('v'), Qt::CaseInsensitive)) available.remove(0, 1);
+    if (installed.startsWith(QLatin1Char('v'), Qt::CaseInsensitive)) installed.remove(0, 1);
+    const auto left = QVersionNumber::fromString(available);
+    const auto right = QVersionNumber::fromString(installed);
+    if (!left.isNull() && !right.isNull()) return QVersionNumber::compare(left, right) > 0;
+    return available != installed;
 }
 
 struct ReleaseInfo

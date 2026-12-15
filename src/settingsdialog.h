@@ -25,6 +25,9 @@ public:
     SettingsDialog(LanguageManager *languages, ExtensionManager *extensions,
                    QWidget *parent = nullptr);
 
+signals:
+    void checkForUpdatesRequested();
+
 protected:
     void accept() override;
 
@@ -51,6 +54,17 @@ private:
     QCheckBox *m_lineNumbers = nullptr;
     QCheckBox *m_autoSave = nullptr;
     QSpinBox *m_autoSaveDelay = nullptr;
+    QCheckBox *m_insertSpaces = nullptr;
+    QCheckBox *m_minimap = nullptr;
+    QCheckBox *m_breadcrumbs = nullptr;
+    QCheckBox *m_folding = nullptr;
+    QCheckBox *m_bracketMatching = nullptr;
+    QCheckBox *m_multiCursor = nullptr;
+    QCheckBox *m_tasksSaveFirst = nullptr;
+    QCheckBox *m_tasksShowOutput = nullptr;
+    QCheckBox *m_tasksShowProblems = nullptr;
+    QCheckBox *m_updatesAuto = nullptr;
+    QComboBox *m_updatesFrequency = nullptr;
     QFontComboBox *m_terminalFont = nullptr;
     QSpinBox *m_terminalFontSize = nullptr;
     QCheckBox *m_terminalFollowTheme = nullptr;

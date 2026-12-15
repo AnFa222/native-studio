@@ -1,0 +1,9 @@
+{
+    "name": "Rust Language Support",
+    "version": "1.0.0",
+    "language": "Rust",
+    "description": "Rust highlighting, bracket diagnostics, symbols, and Build/Run with cargo or rustc.",
+    "extensions": [
+        "rs"
+    ]
+}

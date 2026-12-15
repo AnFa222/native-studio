@@ -7,7 +7,14 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHelpEvent>
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QKeyEvent>
+#include <QImage>
+#include <QTextLayout>
+#include <QWheelEvent>
+#include <QScrollBar>
+#include <QTimer>
 #include <QMouseEvent>
 #include <QStringConverter>
 #include <QTextBlockUserData>
@@ -112,6 +119,32 @@ private:
 };
 }
 
+class MiniMap final : public QWidget
+{
+    Q_OBJECT
+
+public:
+    static constexpr int kWidth = 96;
+    explicit MiniMap(CodeEditor *editor);
+    void invalidateSoon();
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+
+private:
+    void rebuild();
+    void scrollTo(int y);
+    [[nodiscard]] double pixelsPerLine() const;
+
+    CodeEditor *m_editor = nullptr;
+    QImage m_cache;
+    QTimer m_timer;
+    bool m_dirty = true;
+};
+
 CodeEditor::CodeEditor(QWidget *parent)
     : QPlainTextEdit(parent)
     , m_lineNumberArea(new LineNumberArea(this))
@@ -153,12 +186,14 @@ CodeEditor::CodeEditor(QWidget *parent)
         ensureCursorUnfolded();
         highlightCurrentLine();
         updateCompletionCandidate();
-        const auto cursor = textCursor();
-        emit cursorPositionDescriptionChanged(
-            tr("Line %1, Column %2").arg(cursor.blockNumber() + 1).arg(cursor.positionInBlock() + 1));
+        emitCursorDescription();
     });
     connect(this, &QPlainTextEdit::textChanged, this, &CodeEditor::updateCompletionCandidate);
 
+    m_miniMap = new MiniMap(this);
+    m_miniMap->setVisible(m_minimapEnabled);
+    connect(document(), &QTextDocument::contentsChanged, m_miniMap, &MiniMap::invalidateSoon);
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, m_miniMap, qOverload<>(&QWidget::update));
     updateLineNumberAreaWidth();
     highlightCurrentLine();
 }
@@ -188,6 +223,16 @@ void CodeEditor::reloadSettings()
     m_autoClosePairs = settings.value(QStringLiteral("editor/autoClosePairs"), true).toBool();
     m_autoIndent = settings.value(QStringLiteral("editor/autoIndent"), true).toBool();
     m_showLineNumbers = settings.value(QStringLiteral("editor/lineNumbers"), true).toBool();
+    m_foldingEnabled = settings.value(QStringLiteral("editor/folding"), true).toBool();
+    m_bracketMatching = settings.value(QStringLiteral("editor/bracketMatching"), true).toBool();
+    m_minimapEnabled = settings.value(QStringLiteral("editor/minimap"), true).toBool();
+    m_multiCursor = settings.value(QStringLiteral("editor/multiCursor"), true).toBool();
+    if (!m_multiCursor) clearExtraCursors();
+    if (!m_foldingEnabled) unfoldAll();
+    if (m_miniMap) {
+        m_miniMap->setVisible(m_minimapEnabled);
+        m_miniMap->invalidateSoon();
+    }
     m_lineNumberArea->setVisible(m_showLineNumbers);
     const bool light = settings.value(QStringLiteral("appearance/theme"),
                                       QStringLiteral("dark")).toString() == QStringLiteral("light");
@@ -209,7 +254,15 @@ void CodeEditor::reloadSettings()
 
 void CodeEditor::updateLineNumberAreaWidth()
 {
-    setViewportMargins(lineNumberAreaWidth(), 0, 0, 0);
+    setViewportMargins(lineNumberAreaWidth(), 0, m_minimapEnabled ? MiniMap::kWidth : 0, 0);
+    layoutMiniMap();
+}
+
+void CodeEditor::layoutMiniMap()
+{
+    if (!m_miniMap) return;
+    const QRect view = viewport()->geometry();
+    m_miniMap->setGeometry(view.right() + 1, view.top(), MiniMap::kWidth, view.height());
 }
 
 void CodeEditor::updateLineNumberArea(const QRect &rect, int verticalDelta)
@@ -229,6 +282,7 @@ void CodeEditor::resizeEvent(QResizeEvent *event)
     const QRect contents = contentsRect();
     m_lineNumberArea->setGeometry(contents.left(), contents.top(),
                                   lineNumberAreaWidth(), contents.height());
+    layoutMiniMap();
 }
 
 void CodeEditor::highlightCurrentLine()
@@ -258,7 +312,7 @@ void CodeEditor::refreshExtraSelections()
     }
 
     // Highlight the bracket pair next to the cursor.
-    {
+    if (m_bracketMatching) {
         const QTextDocument *doc = document();
         const int cursorPosition = textCursor().position();
         const auto bracketKind = [](QChar ch, bool &opening) -> QChar {
@@ -307,6 +361,15 @@ void CodeEditor::refreshExtraSelections()
         }
     }
 
+    for (const QTextCursor &extra : std::as_const(m_extraCursors)) {
+        if (!extra.hasSelection()) continue;
+        QTextEdit::ExtraSelection extraSelection;
+        extraSelection.cursor = extra;
+        extraSelection.format.setBackground(palette().color(QPalette::Highlight));
+        extraSelection.format.setForeground(palette().color(QPalette::HighlightedText));
+        selections.push_back(extraSelection);
+    }
+
     for (const auto &problem : m_diagnostics) {
         const QTextBlock block = document()->findBlockByNumber(problem.line);
         if (!block.isValid()) continue;
@@ -332,6 +395,11 @@ void CodeEditor::paintEvent(QPaintEvent *event)
     // A small "…" chip after folded lines, like other editors.
     QPainter painter(viewport());
     painter.setRenderHint(QPainter::Antialiasing, true);
+    for (const QTextCursor &extra : std::as_const(m_extraCursors)) {
+        const QRect caret = cursorRect(extra);
+        if (!caret.intersects(event->rect())) continue;
+        painter.fillRect(QRect(caret.left(), caret.top(), 2, caret.height()), palette().color(QPalette::Text));
+    }
     for (QTextBlock block = firstVisibleBlock(); block.isValid(); block = block.next()) {
         if (!block.isVisible()) continue;
         const QRectF geometry = blockBoundingGeometry(block).translated(contentOffset());
@@ -623,6 +691,10 @@ void CodeEditor::insertCompletion(const QString &completion)
 
 void CodeEditor::keyPressEvent(QKeyEvent *event)
 {
+    if (!m_extraCursors.isEmpty() && handleMultiCursorKey(event)) {
+        event->accept();
+        return;
+    }
     const bool acceptKey = event->key() == Qt::Key_Tab
         || event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter;
     if (acceptKey && !m_completionDismissed && m_completer->popup()->isVisible()) {
@@ -972,6 +1044,7 @@ void CodeEditor::setSyntaxHighlighter(QSyntaxHighlighter *highlighter)
     if (m_highlighter == highlighter) return;
     delete m_highlighter;
     m_highlighter = highlighter;
+    if (m_miniMap) QTimer::singleShot(500, m_miniMap, &MiniMap::invalidateSoon);
 }
 
 int CodeEditor::blockIndentColumns(const QTextBlock &block) const
@@ -988,6 +1061,7 @@ int CodeEditor::blockIndentColumns(const QTextBlock &block) const
 
 bool CodeEditor::isFoldStart(const QTextBlock &block) const
 {
+    if (!m_foldingEnabled) return false;
     if (!block.isValid() || block.text().trimmed().isEmpty()) return false;
     const int indent = blockIndentColumns(block);
     for (QTextBlock next = block.next(); next.isValid(); next = next.next()) {
@@ -1319,3 +1393,395 @@ void CodeEditor::outdentSelection()
     }
     edit.endEditBlock();
 }
+
+
+// ---------------------------------------------------------------- multiple cursors
+
+QList<QTextCursor> CodeEditor::allCursors() const
+{
+    QList<QTextCursor> all{textCursor()};
+    all += m_extraCursors;
+    return all;
+}
+
+void CodeEditor::emitCursorDescription()
+{
+    const auto cursor = textCursor();
+    QString text = tr("Line %1, Column %2").arg(cursor.blockNumber() + 1).arg(cursor.positionInBlock() + 1);
+    if (!m_extraCursors.isEmpty()) text += tr("  (%1 cursors)").arg(cursorCount());
+    emit cursorPositionDescriptionChanged(text);
+}
+
+void CodeEditor::clearExtraCursors()
+{
+    if (m_extraCursors.isEmpty()) return;
+    m_extraCursors.clear();
+    refreshExtraSelections();
+    viewport()->update();
+    emitCursorDescription();
+}
+
+void CodeEditor::finishMultiCursorEdit(QList<QTextCursor> cursors, int primaryIndex)
+{
+    // Merge cursors that ended up on the same spot or with overlapping selections.
+    struct Entry { QTextCursor cursor; bool primary; };
+    QList<Entry> entries;
+    for (int i = 0; i < cursors.size(); ++i) entries.push_back({cursors.at(i), i == primaryIndex});
+    std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+        return a.cursor.selectionStart() != b.cursor.selectionStart()
+            ? a.cursor.selectionStart() < b.cursor.selectionStart() : a.cursor.position() < b.cursor.position();
+    });
+    QList<Entry> merged;
+    for (const Entry &entry : std::as_const(entries)) {
+        if (!merged.isEmpty()) {
+            Entry &last = merged.back();
+            const bool same = entry.cursor.selectionStart() == last.cursor.selectionStart()
+                && entry.cursor.selectionEnd() == last.cursor.selectionEnd();
+            const bool overlap = entry.cursor.selectionStart() < last.cursor.selectionEnd();
+            if (same || overlap) {
+                if (entry.primary) last = entry;
+                continue;
+            }
+        }
+        merged.push_back(entry);
+    }
+    QTextCursor primary = textCursor();
+    m_extraCursors.clear();
+    for (const Entry &entry : std::as_const(merged)) {
+        if (entry.primary) primary = entry.cursor;
+        else m_extraCursors.push_back(entry.cursor);
+    }
+    setTextCursor(primary);
+    ensureCursorVisible();
+    refreshExtraSelections();
+    viewport()->update();
+    emitCursorDescription();
+}
+
+bool CodeEditor::handleMultiCursorKey(QKeyEvent *event)
+{
+    const int key = event->key();
+    if (key == Qt::Key_Shift || key == Qt::Key_Control || key == Qt::Key_Alt || key == Qt::Key_Meta
+        || key == Qt::Key_AltGr || key == Qt::Key_CapsLock)
+        return true;
+    if (key == Qt::Key_Escape) {
+        clearExtraCursors();
+        return true;
+    }
+    if (event->matches(QKeySequence::Copy)) {
+        QPlainTextEdit::keyPressEvent(event);
+        return true;
+    }
+
+    QList<QTextCursor> cursors = allCursors();
+    const int primary = 0;
+    const bool ctrl = event->modifiers().testFlag(Qt::ControlModifier);
+    const bool shift = event->modifiers().testFlag(Qt::ShiftModifier);
+    const auto editBlock = [this, &cursors](const std::function<void(QTextCursor &)> &work) {
+        QTextCursor group(document());
+        group.beginEditBlock();
+        for (QTextCursor &cursor : cursors) work(cursor);
+        group.endEditBlock();
+    };
+
+    if (event->matches(QKeySequence::Paste)) {
+        const QString text = QGuiApplication::clipboard()->text();
+        if (text.isEmpty()) return true;
+        QStringList lines = text.split(QRegularExpression(QStringLiteral("\r?\n")));
+        if (lines.size() > 1 && lines.last().isEmpty()) lines.removeLast();
+        QList<int> order;
+        for (int i = 0; i < cursors.size(); ++i) order.push_back(i);
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            return cursors.at(a).position() < cursors.at(b).position();
+        });
+        QHash<int, QString> pieces;
+        for (int rank = 0; rank < order.size(); ++rank)
+            pieces.insert(order.at(rank), lines.size() == cursors.size() ? lines.at(rank) : text);
+        QTextCursor group(document());
+        group.beginEditBlock();
+        for (int i = 0; i < cursors.size(); ++i) cursors[i].insertText(pieces.value(i));
+        group.endEditBlock();
+        finishMultiCursorEdit(cursors, primary);
+        return true;
+    }
+
+    QTextCursor::MoveOperation move = QTextCursor::NoMove;
+    switch (key) {
+    case Qt::Key_Left: move = ctrl ? QTextCursor::PreviousWord : QTextCursor::Left; break;
+    case Qt::Key_Right: move = ctrl ? QTextCursor::NextWord : QTextCursor::Right; break;
+    case Qt::Key_Up: move = QTextCursor::Up; break;
+    case Qt::Key_Down: move = QTextCursor::Down; break;
+    case Qt::Key_Home: move = ctrl ? QTextCursor::Start : QTextCursor::StartOfBlock; break;
+    case Qt::Key_End: move = ctrl ? QTextCursor::End : QTextCursor::EndOfBlock; break;
+    default: break;
+    }
+    if (move != QTextCursor::NoMove) {
+        if (event->modifiers().testFlag(Qt::AltModifier)) { clearExtraCursors(); return false; }
+        for (QTextCursor &cursor : cursors)
+            cursor.movePosition(move, shift ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
+        finishMultiCursorEdit(cursors, primary);
+        return true;
+    }
+    if (key == Qt::Key_Backspace || key == Qt::Key_Delete) {
+        editBlock([&](QTextCursor &cursor) {
+            if (cursor.hasSelection()) cursor.removeSelectedText();
+            else if (key == Qt::Key_Backspace) cursor.deletePreviousChar();
+            else cursor.deleteChar();
+        });
+        finishMultiCursorEdit(cursors, primary);
+        return true;
+    }
+    if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+        editBlock([&](QTextCursor &cursor) {
+            if (cursor.hasSelection()) cursor.removeSelectedText();
+            QString indent;
+            if (m_autoIndent) {
+                const QString line = cursor.block().text().left(cursor.positionInBlock());
+                for (const QChar ch : line) { if (ch == QLatin1Char(' ') || ch == QLatin1Char('\t')) indent += ch; else break; }
+            }
+            cursor.insertText(QStringLiteral("\n") + indent);
+        });
+        finishMultiCursorEdit(cursors, primary);
+        return true;
+    }
+    if (key == Qt::Key_Tab && !ctrl) {
+        editBlock([&](QTextCursor &cursor) {
+            if (cursor.hasSelection()) cursor.removeSelectedText();
+            cursor.insertText(m_insertSpaces ? QString(m_tabSize - cursor.positionInBlock() % m_tabSize, QLatin1Char(' '))
+                                             : QStringLiteral("\t"));
+        });
+        finishMultiCursorEdit(cursors, primary);
+        return true;
+    }
+    const QString text = event->text();
+    if (!text.isEmpty() && text.at(0).isPrint() && (!ctrl || event->modifiers().testFlag(Qt::AltModifier))) {
+        editBlock([&](QTextCursor &cursor) { cursor.insertText(text); });
+        finishMultiCursorEdit(cursors, primary);
+        return true;
+    }
+    // Anything else (undo, save, find…) goes back to a single cursor.
+    clearExtraCursors();
+    return false;
+}
+
+void CodeEditor::addCursorAtPosition(int documentPosition)
+{
+    if (!m_multiCursor) return;
+    documentPosition = qBound(0, documentPosition, document()->characterCount() - 1);
+    if (!textCursor().hasSelection() && textCursor().position() == documentPosition) {
+        // Clicking the primary caret again promotes nothing; clicking an extra one removes it.
+        return;
+    }
+    for (int i = 0; i < m_extraCursors.size(); ++i) {
+        if (!m_extraCursors.at(i).hasSelection() && m_extraCursors.at(i).position() == documentPosition) {
+            m_extraCursors.removeAt(i);
+            refreshExtraSelections();
+            viewport()->update();
+            emitCursorDescription();
+            return;
+        }
+    }
+    QTextCursor cursor(document());
+    cursor.setPosition(documentPosition);
+    m_extraCursors.push_back(cursor);
+    refreshExtraSelections();
+    viewport()->update();
+    emitCursorDescription();
+}
+
+void CodeEditor::addCursorVertically(int direction)
+{
+    QTextCursor base = m_extraCursors.isEmpty() ? textCursor() : m_extraCursors.back();
+    if (direction < 0 && !m_extraCursors.isEmpty()) {
+        // Moving up past the primary starts from the topmost cursor.
+        for (const QTextCursor &cursor : std::as_const(m_extraCursors))
+            if (cursor.position() < base.position()) base = cursor;
+        if (textCursor().position() < base.position()) base = textCursor();
+    } else if (direction > 0 && !m_extraCursors.isEmpty()) {
+        for (const QTextCursor &cursor : std::as_const(m_extraCursors))
+            if (cursor.position() > base.position()) base = cursor;
+        if (textCursor().position() > base.position()) base = textCursor();
+    }
+    base.clearSelection();
+    if (!base.movePosition(direction < 0 ? QTextCursor::Up : QTextCursor::Down)) return;
+    addCursorAtPosition(base.position());
+}
+
+void CodeEditor::addNextOccurrence()
+{
+    QTextCursor primary = textCursor();
+    if (!m_multiCursor && primary.hasSelection()) return;
+    if (!primary.hasSelection()) {
+        primary.select(QTextCursor::WordUnderCursor);
+        if (!primary.hasSelection()) return;
+        setTextCursor(primary);
+        return;
+    }
+    const QString needle = primary.selectedText();
+    int from = primary.selectionEnd();
+    for (const QTextCursor &extra : std::as_const(m_extraCursors)) from = qMax(from, extra.selectionEnd());
+    QTextCursor found = document()->find(needle, from, QTextDocument::FindCaseSensitively);
+    if (found.isNull()) found = document()->find(needle, 0, QTextDocument::FindCaseSensitively);   // wrap
+    if (found.isNull()) return;
+    const auto overlaps = [&](const QTextCursor &other) {
+        return found.selectionStart() < other.selectionEnd() && other.selectionStart() < found.selectionEnd();
+    };
+    if (overlaps(primary)) return;
+    for (const QTextCursor &extra : std::as_const(m_extraCursors)) if (overlaps(extra)) return;
+    m_extraCursors.push_back(found);
+    refreshExtraSelections();
+    viewport()->update();
+    emitCursorDescription();
+    // Keep the newest occurrence in view.
+    QTextCursor view = found;
+    view.clearSelection();
+    const QTextCursor saved = textCursor();
+    setTextCursor(view);
+    ensureCursorVisible();
+    setTextCursor(saved);
+}
+
+void CodeEditor::selectAllOccurrences()
+{
+    if (!m_multiCursor) return;
+    QTextCursor primary = textCursor();
+    if (!primary.hasSelection()) {
+        primary.select(QTextCursor::WordUnderCursor);
+        if (!primary.hasSelection()) return;
+    }
+    const QString needle = primary.selectedText();
+    QList<QTextCursor> hits;
+    for (QTextCursor found = document()->find(needle, 0, QTextDocument::FindCaseSensitively);
+         !found.isNull(); found = document()->find(needle, found, QTextDocument::FindCaseSensitively))
+        hits.push_back(found);
+    if (hits.isEmpty()) return;
+    m_extraCursors.clear();
+    setTextCursor(hits.first());
+    for (int i = 1; i < hits.size(); ++i) m_extraCursors.push_back(hits.at(i));
+    refreshExtraSelections();
+    viewport()->update();
+    emitCursorDescription();
+}
+
+void CodeEditor::mousePressEvent(QMouseEvent *event)
+{
+    if (m_multiCursor && event->button() == Qt::LeftButton && event->modifiers().testFlag(Qt::AltModifier)
+        && !event->modifiers().testFlag(Qt::ControlModifier)) {
+        addCursorAtPosition(cursorForPosition(event->position().toPoint()).position());
+        event->accept();
+        return;
+    }
+    if (event->button() == Qt::LeftButton) clearExtraCursors();
+    QPlainTextEdit::mousePressEvent(event);
+}
+
+// ---------------------------------------------------------------- minimap
+
+MiniMap::MiniMap(CodeEditor *editor)
+    : QWidget(editor)
+    , m_editor(editor)
+{
+    setObjectName(QStringLiteral("miniMap"));
+    setCursor(Qt::ArrowCursor);
+    m_timer.setSingleShot(true);
+    m_timer.setInterval(150);
+    connect(&m_timer, &QTimer::timeout, this, [this] { m_dirty = true; update(); });
+}
+
+void MiniMap::invalidateSoon()
+{
+    if (isVisible() || m_editor->minimapVisible()) m_timer.start();
+}
+
+double MiniMap::pixelsPerLine() const
+{
+    const int blocks = qMax(1, m_editor->document()->blockCount());
+    return qMin(2.0, static_cast<double>(height()) / blocks);
+}
+
+void MiniMap::rebuild()
+{
+    m_cache = QImage(size(), QImage::Format_ARGB32_Premultiplied);
+    m_cache.fill(Qt::transparent);
+    QPainter painter(&m_cache);
+    const QTextDocument *doc = m_editor->document();
+    const double ppl = pixelsPerLine();
+    const QColor base = m_editor->palette().color(QPalette::Text);
+    int lastY = -1;
+    int index = 0;
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next(), ++index) {
+        const int y = static_cast<int>(index * ppl);
+        if (ppl < 1.0 && y == lastY) continue;
+        lastY = y;
+        const QString text = block.text();
+        if (text.trimmed().isEmpty()) continue;
+        const auto formats = block.layout() ? block.layout()->formats() : QList<QTextLayout::FormatRange>{};
+        const int barHeight = qMax(1, static_cast<int>(ppl * 0.75 + 0.5));
+        int column = 0;
+        int position = 0;
+        while (position < text.size() && column < kWidth - 8) {
+            if (text.at(position).isSpace()) {
+                column += text.at(position) == QLatin1Char('\t') ? 4 : 1;
+                ++position;
+                continue;
+            }
+            const int start = position;
+            const int startColumn = column;
+            while (position < text.size() && !text.at(position).isSpace() && column < kWidth - 8) { ++position; ++column; }
+            QColor color = base;
+            for (const auto &range : formats) {
+                if (start >= range.start && start < range.start + range.length
+                    && range.format.foreground().style() != Qt::NoBrush) {
+                    color = range.format.foreground().color();
+                    break;
+                }
+            }
+            color.setAlpha(170);
+            painter.fillRect(4 + startColumn, y, qMax(1, column - startColumn), barHeight, color);
+        }
+    }
+    m_dirty = false;
+}
+
+void MiniMap::paintEvent(QPaintEvent *)
+{
+    if (m_dirty || m_cache.size() != size()) rebuild();
+    QPainter painter(this);
+    QColor background = m_editor->palette().color(QPalette::Base);
+    painter.fillRect(rect(), background);
+    painter.setPen(m_editor->m_gutterBorder);
+    painter.drawLine(0, 0, 0, height());
+    painter.drawImage(0, 0, m_cache);
+    const double ppl = pixelsPerLine();
+    const int first = m_editor->firstVisibleBlock().blockNumber();
+    const int visible = qMax(1, m_editor->viewport()->height() / qMax(1, m_editor->fontMetrics().lineSpacing()));
+    QColor slider = m_editor->palette().color(QPalette::Text);
+    slider.setAlpha(34);
+    painter.fillRect(QRectF(1, first * ppl, width() - 1, qMax(6.0, visible * ppl)), slider);
+}
+
+void MiniMap::scrollTo(int y)
+{
+    const double ppl = pixelsPerLine();
+    const int line = static_cast<int>(y / qMax(0.1, ppl));
+    const int visible = qMax(1, m_editor->viewport()->height() / qMax(1, m_editor->fontMetrics().lineSpacing()));
+    m_editor->verticalScrollBar()->setValue(qMax(0, line - visible / 2));
+}
+
+void MiniMap::mousePressEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton) scrollTo(static_cast<int>(event->position().y()));
+}
+
+void MiniMap::mouseMoveEvent(QMouseEvent *event)
+{
+    if (event->buttons().testFlag(Qt::LeftButton)) scrollTo(static_cast<int>(event->position().y()));
+}
+
+void MiniMap::wheelEvent(QWheelEvent *event)
+{
+    auto *bar = m_editor->verticalScrollBar();
+    bar->setValue(bar->value() - event->angleDelta().y() / 40);
+}
+
+#include "codeeditor.moc"

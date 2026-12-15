@@ -1,4 +1,7 @@
 #include "mainwindow.h"
+#include "projecttasks.h"
+#include "quickfixes.h"
+#include "updatechecker.h"
 
 #include "codeeditor.h"
 #include "extensionmanager.h"
@@ -19,6 +22,7 @@
 #include <QCloseEvent>
 #include <QCheckBox>
 #include <QCursor>
+#include <QDateTime>
 #include <QDir>
 #include <QDockWidget>
 #include <QDrag>
@@ -703,6 +707,19 @@ MainWindow::MainWindow(QWidget *parent)
     addDockWidget(Qt::BottomDockWidgetArea, m_outputDock);
     tabifyDockWidget(m_problemsDock, m_outputDock);
     m_outputDock->hide();
+    m_problemsTree->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_problemsTree, &QWidget::customContextMenuRequested, this, [this](const QPoint &position) {
+        auto *item = m_problemsTree->itemAt(position);
+        if (!item || item->childCount() > 0) return;
+        QMenu menu(this);
+        QAction *fix = menu.addAction(tr("Quick Fix…"));
+        if (menu.exec(m_problemsTree->viewport()->mapToGlobal(position)) != fix) return;
+        const QString path = item->data(0, Qt::UserRole).toString();
+        if (path.isEmpty()) return;
+        openFile(path);
+        if (auto *editor = currentEditor())
+            showQuickFixes(editor, qMax(0, item->data(1, Qt::UserRole).toInt()));
+    });
     connect(m_problemsTree, &QTreeWidget::itemActivated, this,
             [this](QTreeWidgetItem *item) {
         if (!item || item->childCount() > 0) return;
@@ -764,6 +781,24 @@ MainWindow::MainWindow(QWidget *parent)
     m_encodingStatus = makeStatusButton("statusEncoding", tr("Select File Encoding"));
     m_eolStatus = makeStatusButton("statusLineEnding", tr("Select End of Line Sequence"));
     m_languageStatus = makeStatusButton("statusLanguage", tr("Language"));
+    m_updatesButton = makeStatusButton("statusUpdates", tr("Plugin and extension updates are available"));
+    connect(m_updatesButton, &QToolButton::clicked, this, [this] {
+        QMenu menu(this);
+        QAction *plugins = menu.addAction(tr("Update plugins…"));
+        QAction *extensions = menu.addAction(tr("Update extensions…"));
+        const QAction *chosen = menu.exec(QCursor::pos());
+        if (chosen == plugins) managePlugins();
+        else if (chosen == extensions) showExtensionStore();
+    });
+    QTimer::singleShot(8000, this, [this] {
+        QSettings settings;
+        if (!settings.value(QStringLiteral("updates/autoCheck"), true).toBool()) return;
+        const QString frequency = settings.value(QStringLiteral("updates/frequency"), QStringLiteral("daily")).toString();
+        const qint64 hours = frequency == QLatin1String("startup") ? 0 : frequency == QLatin1String("weekly") ? 24 * 7 : 24;
+        const QDateTime last = settings.value(QStringLiteral("updates/lastCheck")).toDateTime();
+        if (last.isValid() && last.secsTo(QDateTime::currentDateTime()) < hours * 3600) return;
+        checkForUpdates(false);
+    });
     connect(m_indentStatus, &QToolButton::clicked, this, &MainWindow::showIndentationMenu);
     connect(m_encodingStatus, &QToolButton::clicked, this, &MainWindow::showEncodingMenu);
     connect(m_eolStatus, &QToolButton::clicked, this, &MainWindow::showLineEndingMenu);
@@ -1235,6 +1270,8 @@ void MainWindow::createActions()
     searchAction->setObjectName(QStringLiteral("projectSearchAction"));
     searchAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+F")));
     pluginsMenu->addAction(tr("Plugin Explorer…"), this, &MainWindow::managePlugins);
+    pluginsMenu->addAction(tr("Check for Updates…"), this, [this] { checkForUpdates(true); })
+        ->setObjectName(QStringLiteral("checkForUpdatesAction"));
     pluginsMenu->addAction(tr("Rescan Language Plugins"), this, &MainWindow::reloadLanguagePlugins);
     auto *extensionStoreAction = m_extensionsMenu->addAction(
         tr("Extension Store…"), this, &MainWindow::showExtensionStore);
@@ -1248,6 +1285,15 @@ void MainWindow::createActions()
     m_buildAction->setObjectName(QStringLiteral("buildCurrentFileAction"));
     m_buildAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+B")));
     m_buildAction->setEnabled(false);
+    runMenu->addSeparator();
+    auto *runTaskAction = runMenu->addAction(tr("Run Task…"), this, &MainWindow::runProjectTask);
+    runTaskAction->setObjectName(QStringLiteral("runTaskAction"));
+    runTaskAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+T")));
+    m_terminateTaskAction = runMenu->addAction(tr("Terminate Running Task"), this, &MainWindow::terminateTask);
+    m_terminateTaskAction->setObjectName(QStringLiteral("terminateTaskAction"));
+    m_terminateTaskAction->setEnabled(false);
+    runMenu->addAction(tr("Configure Tasks…"), this, &MainWindow::configureTasks)
+        ->setObjectName(QStringLiteral("configureTasksAction"));
     viewMenu->addAction(m_projectExplorerDock->toggleViewAction());
     viewMenu->addAction(m_terminalDock->toggleViewAction());
     viewMenu->addAction(m_problemsDock->toggleViewAction());
@@ -1276,6 +1322,18 @@ void MainWindow::createActions()
         action->setShortcuts(keys);
         return action;
     };
+    editorAction(tr("Quick Fix…"), "quickFixAction", {QKeySequence(QStringLiteral("Ctrl+."))},
+                 [this](CodeEditor *e) { showQuickFixes(e, e->textCursor().blockNumber()); });
+    editMenu->addSeparator();
+    editorAction(tr("Add Next Occurrence"), "addNextOccurrenceAction", {QKeySequence(QStringLiteral("Ctrl+D"))},
+                 [](CodeEditor *e) { e->addNextOccurrence(); });
+    editorAction(tr("Select All Occurrences"), "selectAllOccurrencesAction",
+                 {QKeySequence(QStringLiteral("Ctrl+Shift+L"))}, [](CodeEditor *e) { e->selectAllOccurrences(); });
+    editorAction(tr("Add Cursor Above"), "addCursorAboveAction", {QKeySequence(QStringLiteral("Ctrl+Alt+Up"))},
+                 [](CodeEditor *e) { e->addCursorVertically(-1); });
+    editorAction(tr("Add Cursor Below"), "addCursorBelowAction", {QKeySequence(QStringLiteral("Ctrl+Alt+Down"))},
+                 [](CodeEditor *e) { e->addCursorVertically(1); });
+    editMenu->addSeparator();
     editorAction(tr("Move Line Up"), "moveLineUpAction", {QKeySequence(QStringLiteral("Alt+Up"))},
                  [](CodeEditor *e) { e->moveLines(-1); });
     editorAction(tr("Move Line Down"), "moveLineDownAction", {QKeySequence(QStringLiteral("Alt+Down"))},
@@ -1329,7 +1387,12 @@ void MainWindow::createActions()
 #endif
     auto *preferencesAction = settingsMenu->addAction(tr("Preferences…"), this, [this] {
         SettingsDialog dialog(m_languageManager, m_extensionManager, this);
-        if (dialog.exec() == QDialog::Accepted) applySettings();
+        connect(&dialog, &SettingsDialog::checkForUpdatesRequested, this, [this] {
+            QTimer::singleShot(0, this, [this] { checkForUpdates(true); });
+        });
+        // Importing settings closes the dialog without accepting, so always re-apply.
+        dialog.exec();
+        applySettings();
     });
     preferencesAction->setObjectName(QStringLiteral("preferencesAction"));
     auto *keybindingsAction = settingsMenu->addAction(tr("Keyboard Shortcuts…"),
@@ -1573,6 +1636,7 @@ void MainWindow::applyTheme()
 void MainWindow::applySettings()
 {
     applyTheme();
+    updateBreadcrumbs();
     m_terminal->reloadSettings();
     for (QTabWidget *tabs : editorGroups()) {
         for (int index = 0; index < tabs->count(); ++index) {
@@ -3356,6 +3420,10 @@ void MainWindow::updateBreadcrumbs()
 {
     if (!m_breadcrumbBar) return;
     auto *editor = currentEditor();
+    if (!QSettings().value(QStringLiteral("editor/breadcrumbs"), true).toBool()) {
+        m_breadcrumbBar->setVisible(false);
+        return;
+    }
     if (!editor || editor->filePath().isEmpty()) {
         m_breadcrumbBar->setVisible(false);
         return;
@@ -3404,4 +3472,224 @@ void MainWindow::updateBreadcrumbs()
                              .arg(symbol.line + 1).arg(symbol.name.toHtmlEscaped()));
     m_breadcrumbLabel->setText(crumbs.join(QStringLiteral("  ›  ")));
     m_breadcrumbBar->setVisible(true);
+}
+
+
+int MainWindow::quickPick(const QString &title, const QStringList &items, const QString &placeholder)
+{
+    if (items.isEmpty()) return -1;
+    QDialog dialog(this, Qt::Dialog | Qt::FramelessWindowHint);
+    dialog.setObjectName(QStringLiteral("commandPalette"));
+    dialog.setAttribute(Qt::WA_StyledBackground, true);
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(0, 0, 0, 6);
+    layout->setSpacing(0);
+    auto *input = new QLineEdit(&dialog);
+    input->setObjectName(QStringLiteral("quickPickInput"));
+    input->setPlaceholderText(placeholder.isEmpty() ? title : placeholder);
+    auto *list = new QListWidget(&dialog);
+    list->setObjectName(QStringLiteral("quickPickList"));
+    list->setFrameShape(QFrame::NoFrame);
+    layout->addWidget(input);
+    layout->addWidget(list);
+    dialog.resize(qBound(420, width() / 2, 640), 340);
+    dialog.move(mapToGlobal(QPoint((width() - dialog.width()) / 2, 70)));
+    input->installEventFilter(new PaletteKeyFilter(list, &dialog));
+    const auto refill = [&](const QString &query) {
+        list->clear();
+        const QString needle = query.trimmed().toLower();
+        for (int index = 0; index < items.size(); ++index) {
+            if (!needle.isEmpty() && !items.at(index).toLower().contains(needle)) continue;
+            list->addItem(items.at(index));
+            list->item(list->count() - 1)->setData(Qt::UserRole, index);
+        }
+        if (list->count() > 0) list->setCurrentRow(0);
+    };
+    refill({});
+    connect(input, &QLineEdit::textChanged, &dialog, refill);
+    connect(list, &QListWidget::itemActivated, &dialog, [&dialog](QListWidgetItem *) { dialog.accept(); });
+    connect(input, &QLineEdit::returnPressed, &dialog, [&dialog, list] {
+        if (list->currentItem()) dialog.accept();
+    });
+    input->setFocus();
+    if (dialog.exec() != QDialog::Accepted || !list->currentItem()) return -1;
+    return list->currentItem()->data(Qt::UserRole).toInt();
+}
+
+void MainWindow::runProjectTask()
+{
+    if (m_projectDirectory.isEmpty()) {
+        statusBar()->showMessage(tr("Open a folder first to run its tasks"), 3000);
+        return;
+    }
+    QString error;
+    const QList<ProjectTask> tasks = ProjectTasks::discover(m_projectDirectory, &error);
+    if (!error.isEmpty()) m_outputView->appendPlainText(error);
+    if (tasks.isEmpty()) {
+        QMessageBox::information(this, tr("No Tasks"),
+            tr("No tasks were found. Native Studio detects CMake, Make, Cargo, Go and npm projects "
+               "automatically, or you can define your own with Run → Configure Tasks…"));
+        return;
+    }
+    QStringList labels;
+    for (const ProjectTask &task : tasks)
+        labels.push_back(QStringLiteral("%1   —   %2").arg(task.label, task.source));
+    const int index = quickPick(tr("Run Task"), labels, tr("Select a task to run…"));
+    if (index >= 0) startTask(tasks.at(index));
+}
+
+void MainWindow::configureTasks()
+{
+    if (m_projectDirectory.isEmpty()) {
+        statusBar()->showMessage(tr("Open a folder first"), 3000);
+        return;
+    }
+    const QString path = QDir(m_projectDirectory).filePath(ProjectTasks::configRelativePath());
+    if (!QFileInfo::exists(path)) {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            QMessageBox::warning(this, tr("Configure Tasks"), tr("Could not create %1").arg(QDir::toNativeSeparators(path)));
+            return;
+        }
+        file.write(ProjectTasks::configTemplate().toUtf8());
+    }
+    openFile(path);
+}
+
+void MainWindow::terminateTask()
+{
+    if (m_taskProcess && m_taskProcess->state() != QProcess::NotRunning) {
+        m_taskProcess->kill();
+        m_outputView->appendPlainText(tr("\nTask terminated."));
+    }
+}
+
+void MainWindow::startTask(const ProjectTask &task)
+{
+    if (m_taskProcess && m_taskProcess->state() != QProcess::NotRunning) {
+        statusBar()->showMessage(tr("A task is already running — terminate it first"), 4000);
+        return;
+    }
+    QSettings taskSettings;
+    // Save open files so the task sees the latest edits.
+    if (taskSettings.value(QStringLiteral("tasks/saveBeforeRun"), true).toBool()) {
+        for (QTabWidget *tabs : editorGroups())
+            for (int index = 0; index < tabs->count(); ++index)
+                if (auto *editor = editorAt(tabs, index); editor && !editor->filePath().isEmpty()
+                    && editor->document()->isModified())
+                    saveEditor(editor);
+    }
+
+    m_buildProblems.clear();
+    updateProblems(currentEditor());
+    m_outputView->clear();
+    m_outputView->appendPlainText(QStringLiteral("> %1   (%2)").arg(
+        task.commandLine, QDir::toNativeSeparators(task.workingDirectory)));
+    if (taskSettings.value(QStringLiteral("tasks/showOutput"), true).toBool()) {
+        m_outputDock->show();
+        m_outputDock->raise();
+    }
+    statusBar()->showMessage(tr("Running task: %1…").arg(task.label));
+
+    delete m_taskProcess;
+    m_taskProcess = new QProcess(this);
+    m_taskProcess->setProcessChannelMode(QProcess::MergedChannels);
+    m_taskProcess->setWorkingDirectory(task.workingDirectory);
+    connect(m_taskProcess, &QProcess::readyRead, this, [this] {
+        const QString text = QString::fromLocal8Bit(m_taskProcess->readAll());
+        m_outputView->moveCursor(QTextCursor::End);
+        m_outputView->insertPlainText(text);
+    });
+    connect(m_taskProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart) return;
+        m_outputView->appendPlainText(tr("Could not start the shell."));
+        if (m_terminateTaskAction) m_terminateTaskAction->setEnabled(false);
+    });
+    connect(m_taskProcess, &QProcess::finished, this,
+            [this, label = task.label, directory = task.workingDirectory](int exitCode, QProcess::ExitStatus status) {
+        if (m_terminateTaskAction) m_terminateTaskAction->setEnabled(false);
+        m_buildProblems = ProjectTasks::parseProblems(m_outputView->toPlainText(), directory);
+        updateProblems(currentEditor());
+        const bool ok = status == QProcess::NormalExit && exitCode == 0;
+        m_outputView->appendPlainText(ok ? tr("\nTask finished.")
+                                         : tr("\nTask failed (exit code %1).").arg(exitCode));
+        statusBar()->showMessage(ok ? tr("Task finished: %1").arg(label)
+                                    : tr("Task failed: %1").arg(label), 5000);
+        if (!ok && !m_buildProblems.isEmpty() && QSettings().value(QStringLiteral("tasks/showProblems"), true).toBool()) {
+            m_problemsDock->show();
+            m_problemsDock->raise();
+        }
+    });
+    if (m_terminateTaskAction) m_terminateTaskAction->setEnabled(true);
+#ifdef Q_OS_WIN
+    m_taskProcess->setProgram(qEnvironmentVariable("ComSpec", QStringLiteral("cmd.exe")));
+    m_taskProcess->setNativeArguments(QStringLiteral("/d /s /c \"%1\"").arg(task.commandLine));
+#else
+    m_taskProcess->setProgram(QStringLiteral("/bin/sh"));
+    m_taskProcess->setArguments({QStringLiteral("-c"), task.commandLine});
+#endif
+    m_taskProcess->start();
+}
+
+
+void MainWindow::showQuickFixes(CodeEditor *editor, int line)
+{
+    if (!editor) return;
+    const QString path = editor->filePath();
+    const QString text = editor->toPlainText();
+    QList<QuickFixes::Fix> fixes;
+    const auto collect = [&](const QString &message, int column, int length) {
+        for (const auto &fix : QuickFixes::forDiagnostic(path, message, line, column, length, text)) {
+            bool duplicate = false;
+            for (const auto &existing : fixes) duplicate = duplicate || existing.title == fix.title;
+            if (!duplicate) fixes.push_back(fix);
+        }
+    };
+    for (const CodeDiagnostic &diagnostic : editor->diagnostics())
+        if (diagnostic.line == line) collect(diagnostic.message, diagnostic.column, diagnostic.length);
+    const QString normalized = normalizedPath(path);
+    for (const BuildProblem &problem : m_buildProblems)
+        if (problem.line - 1 == line && normalizedPath(problem.filePath) == normalized)
+            collect(problem.message, qMax(0, problem.column - 1), 1);
+    if (fixes.isEmpty()) {
+        statusBar()->showMessage(tr("No quick fixes available on line %1").arg(line + 1), 3000);
+        return;
+    }
+    QStringList titles;
+    for (const auto &fix : fixes) titles.push_back(fix.title);
+    const int chosen = fixes.size() == 1 ? 0 : quickPick(tr("Quick Fix"), titles, tr("Select a fix…"));
+    if (chosen < 0) return;
+    if (QuickFixes::apply(editor->document(), fixes.at(chosen)))
+        statusBar()->showMessage(tr("Applied: %1").arg(fixes.at(chosen).title), 3000);
+}
+
+
+void MainWindow::checkForUpdates(bool userInitiated)
+{
+    if (!m_updateChecker) {
+        m_updateChecker = new UpdateChecker(m_languageManager, m_extensionManager, this);
+        connect(m_updateChecker, &UpdateChecker::finished, this, [this](const UpdateSummary &summary) {
+            if (summary.error.isEmpty())
+                QSettings().setValue(QStringLiteral("updates/lastCheck"), QDateTime::currentDateTime());
+            const bool manual = m_updateChecker->property("manual").toBool();
+            if (!summary.error.isEmpty()) {
+                if (manual) QMessageBox::warning(this, tr("Check for Updates"),
+                                                 tr("Could not check for updates: %1").arg(summary.error));
+                return;
+            }
+            m_updatesButton->setVisible(summary.count() > 0);
+            if (summary.count() > 0) {
+                m_updatesButton->setText(tr("⬆ %n update(s)", nullptr, summary.count()));
+                m_updatesButton->setToolTip((summary.plugins + summary.extensions).join(QLatin1Char('\n')));
+                statusBar()->showMessage(tr("%n plugin/extension update(s) available — click the status bar to install",
+                                            nullptr, summary.count()), 8000);
+            } else if (manual) {
+                QMessageBox::information(this, tr("Check for Updates"), tr("Everything is up to date."));
+            }
+        });
+    }
+    if (m_updateChecker->isRunning()) return;
+    m_updateChecker->setProperty("manual", userInitiated);
+    m_updateChecker->check();
 }

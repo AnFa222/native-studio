@@ -94,6 +94,16 @@ struct Location { int line = 0; int column = 0; };
 // Reports unmatched/mismatched (), [] and {} in code that has already been blanked.
 [[nodiscard]] QList<CodeDiagnostic> bracketDiagnostics(const QString &blanked);
 
+// Brace-depth based symbol scanner shared by C-like languages. Patterns are tried in order per line.
+struct SymbolPattern
+{
+    QRegularExpression regex;      // capture group 1 is the symbol name
+    QString kind;
+    bool container = false;        // opens a scope whose direct children may be `insideContainer`
+    bool insideContainer = false;  // only reported directly inside a container
+};
+[[nodiscard]] QList<CodeSymbol> braceSymbols(const QString &blanked, const QList<SymbolPattern> &patterns);
+
 // Depth from an indentation stack: each symbol nests under the nearest earlier, less indented one.
 class IndentDepth
 {

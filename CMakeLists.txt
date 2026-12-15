@@ -44,6 +44,14 @@ add_library(nativeide_core STATIC
     src/settingsdialog.cpp
     src/settingsdialog.h
     src/terminalwidget.cpp
+    src/projecttasks.cpp
+    src/settingsbackup.cpp
+    src/settingsbackup.h
+    src/updatechecker.cpp
+    src/updatechecker.h
+    src/quickfixes.cpp
+    src/quickfixes.h
+    src/projecttasks.h
     src/textreplace.cpp
     src/textreplace.h
     src/terminalwidget.h
@@ -236,7 +244,8 @@ set_target_properties(language_python PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/plugins/languages"
 )
 
-foreach(web_lang IN ITEMS json:Json html:Html css:Css javascript:JavaScript markdown:Markdown)
+foreach(web_lang IN ITEMS json:Json html:Html css:Css javascript:JavaScript markdown:Markdown
+                           typescript:TypeScript rust:Rust go:Go)
     string(REPLACE ":" ";" web_parts "${web_lang}")
     list(GET web_parts 0 web_dir)
     list(GET web_parts 1 web_class)

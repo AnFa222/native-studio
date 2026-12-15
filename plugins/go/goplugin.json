@@ -1,0 +1,9 @@
+{
+    "name": "Go Language Support",
+    "version": "1.0.0",
+    "language": "Go",
+    "description": "Go highlighting, bracket diagnostics, symbols, and Build/Run with the go tool.",
+    "extensions": [
+        "go"
+    ]
+}

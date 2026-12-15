@@ -8,6 +8,7 @@
 
 #include <functional>
 
+class MiniMap;
 class QCompleter;
 class QEvent;
 class QKeyEvent;
@@ -76,6 +77,18 @@ public:
     [[nodiscard]] bool insertSpaces() const { return m_insertSpaces; }
     [[nodiscard]] int tabSize() const { return m_tabSize; }
     void setIndentation(bool insertSpaces, int size);
+    // Multiple cursors (Ctrl+D, Ctrl+Alt+Up/Down, Alt+click). Typing, deleting and moving apply to all.
+    void addNextOccurrence();
+    void selectAllOccurrences();
+    void addCursorVertically(int direction);     // -1 above, +1 below
+    void addCursorAtPosition(int documentPosition);
+    void clearExtraCursors();
+    [[nodiscard]] int cursorCount() const { return static_cast<int>(m_extraCursors.size()) + 1; }
+    [[nodiscard]] QList<QTextCursor> allCursors() const;
+
+    // Minimap support.
+    [[nodiscard]] bool minimapVisible() const { return m_minimapEnabled; }
+    [[nodiscard]] bool foldingEnabled() const { return m_foldingEnabled; }
     [[nodiscard]] QString wordAtPosition(const QPoint &viewportPosition) const;
     void requestDefinitionAtCursor();
 
@@ -90,6 +103,7 @@ protected:
     void keyPressEvent(QKeyEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
 
@@ -115,6 +129,11 @@ private:
     void ensureCursorUnfolded();
     [[nodiscard]] QPair<int, int> selectedBlockRange() const;
     bool deleteIndentationBack();
+    bool handleMultiCursorKey(QKeyEvent *event);
+    void finishMultiCursorEdit(QList<QTextCursor> cursors, int primaryIndex);
+    void emitCursorDescription();
+    void layoutMiniMap();
+    friend class MiniMap;
 
     QString m_filePath;
     QSyntaxHighlighter *m_highlighter = nullptr;
@@ -144,4 +163,10 @@ private:
     QColor m_lineNumberColor;
     QColor m_activeLineNumberColor;
     QList<CodeDiagnostic> m_diagnostics;
+    QList<QTextCursor> m_extraCursors;
+    MiniMap *m_miniMap = nullptr;
+    bool m_minimapEnabled = true;
+    bool m_foldingEnabled = true;
+    bool m_bracketMatching = true;
+    bool m_multiCursor = true;
 };
