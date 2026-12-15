@@ -1,0 +1,7 @@
+{
+    "name": "CSS Language Support",
+    "version": "1.0.0",
+    "language": "CSS",
+    "description": "CSS, SCSS and Less highlighting, brace diagnostics, and a selector outline.",
+    "extensions": ["css", "scss", "less"]
+}

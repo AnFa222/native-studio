@@ -10,12 +10,13 @@ class QProcess;
 
 class PythonLanguagePlugin final : public QObject, public LanguagePlugin,
                                    public LanguageStatusProvider, public LanguageSettingsProvider,
-                                   public LanguageIndentationProvider, public LanguageSymbolProvider
+                                   public LanguageIndentationProvider, public LanguageSymbolProvider,
+                                public LanguageCommentProvider
 {
     Q_OBJECT
     Q_PLUGIN_METADATA(IID LanguagePlugin_iid FILE "pythonplugin.json")
     Q_INTERFACES(LanguagePlugin LanguageStatusProvider LanguageSettingsProvider
-                 LanguageIndentationProvider LanguageSymbolProvider)
+                 LanguageIndentationProvider LanguageSymbolProvider LanguageCommentProvider)
 
 public:
     ~PythonLanguagePlugin() override;
@@ -28,6 +29,7 @@ public:
     [[nodiscard]] QList<CodeDiagnostic> diagnostics(const QString &documentText) const override;
     [[nodiscard]] int indentationDeltaAfterLine(const QString &lineText) const override;
     [[nodiscard]] QList<CodeSymbol> documentSymbols(const QString &documentText) const override;
+    [[nodiscard]] CommentSyntax commentSyntax() const override;
     QWidget *createStatusWidget(QWidget *parent) override;
     [[nodiscard]] QString settingsTitle() const override;
     [[nodiscard]] QStringList settingsKeywords() const override;

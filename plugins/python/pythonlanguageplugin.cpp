@@ -687,3 +687,8 @@ QList<CodeDiagnostic> PythonLanguagePlugin::diagnostics(const QString &documentT
         result.push_back(diagnostic(suiteLine, 0, QStringLiteral("Expected an indented block")));
     return result;
 }
+
+CommentSyntax PythonLanguagePlugin::commentSyntax() const
+{
+    return {QStringLiteral("#"), {}, {}};
+}

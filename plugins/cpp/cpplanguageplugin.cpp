@@ -2,8 +2,21 @@
 
 #include "cpphighlighter.h"
 
+#include <QComboBox>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFileInfo>
+#include <QFileDialog>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QProcess>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QSet>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QVBoxLayout>
 
 namespace {
 struct Delimiter
@@ -122,6 +135,101 @@ QString codeWithoutCppStringsAndComments(const QString &text)
     }
     return code;
 }
+
+enum class CompilerKind { Gcc, Clang, Msvc };
+
+struct Toolchain
+{
+    QString compiler;   // C++ driver
+    QString cCompiler;  // C driver (may be empty)
+    CompilerKind kind = CompilerKind::Gcc;
+    [[nodiscard]] bool isValid() const { return !compiler.isEmpty(); }
+};
+
+QString executableOnPath(const QString &name)
+{
+    return QStandardPaths::findExecutable(name);
+}
+
+QString firstExisting(const QStringList &candidates)
+{
+    for (const QString &candidate : candidates)
+        if (QFileInfo::exists(candidate)) return candidate;
+    return {};
+}
+
+CompilerKind kindForPath(const QString &path)
+{
+    const QString name = QFileInfo(path).completeBaseName().toLower();
+    if (name == QLatin1String("cl")) return CompilerKind::Msvc;
+    if (name.contains(QLatin1String("clang"))) return CompilerKind::Clang;
+    return CompilerKind::Gcc;
+}
+
+Toolchain findToolchain()
+{
+    Toolchain toolchain;
+    const QSettings settings;
+    QString configured = settings.value(QStringLiteral("plugins/cpp/compiler")).toString().trimmed();
+    if (!configured.isEmpty() && !QFileInfo::exists(configured))
+        configured = executableOnPath(configured);
+    if (configured.isEmpty()) {
+        for (const char *name : {"g++", "clang++", "c++", "cl"}) {
+            configured = executableOnPath(QString::fromLatin1(name));
+            if (!configured.isEmpty()) break;
+        }
+    }
+#ifdef Q_OS_WIN
+    if (configured.isEmpty()) {
+        configured = firstExisting({
+            QStringLiteral("C:/msys64/ucrt64/bin/g++.exe"),
+            QStringLiteral("C:/msys64/mingw64/bin/g++.exe"),
+            QStringLiteral("C:/mingw64/bin/g++.exe"),
+            QStringLiteral("C:/Program Files/LLVM/bin/clang++.exe")});
+    }
+#endif
+    if (configured.isEmpty()) return toolchain;
+    toolchain.compiler = configured;
+    toolchain.kind = kindForPath(configured);
+    const QFileInfo info(configured);
+    const QString base = info.completeBaseName();
+    QString cName;
+    if (toolchain.kind == CompilerKind::Gcc)
+        cName = base == QLatin1String("c++") ? QStringLiteral("cc")
+              : base.endsWith(QLatin1String("g++")) ? base.left(base.size() - 3) + QStringLiteral("gcc")
+              : QString();
+    else if (toolchain.kind == CompilerKind::Clang)
+        cName = base.endsWith(QLatin1String("++")) ? base.left(base.size() - 2) : QString();
+    else
+        cName = base;
+    if (!cName.isEmpty()) {
+        const QString sibling = info.absoluteDir().filePath(
+            cName + (info.suffix().isEmpty() ? QString() : QStringLiteral(".") + info.suffix()));
+        toolchain.cCompiler = QFileInfo::exists(sibling) ? sibling : executableOnPath(cName);
+    }
+    if (toolchain.cCompiler.isEmpty()) toolchain.cCompiler = toolchain.compiler;
+    return toolchain;
+}
+
+QString builtExecutablePath(const QString &sourcePath)
+{
+    const QFileInfo info(sourcePath);
+    const QString hash = QString::fromLatin1(QCryptographicHash::hash(
+        info.absoluteFilePath().toUtf8(), QCryptographicHash::Sha1).toHex().left(10));
+    const QString directory = QStandardPaths::writableLocation(QStandardPaths::TempLocation)
+        + QStringLiteral("/NativeStudio/cpp/") + hash;
+#ifdef Q_OS_WIN
+    const QString suffix = QStringLiteral(".exe");
+#else
+    const QString suffix;
+#endif
+    return directory + QLatin1Char('/') + info.completeBaseName() + suffix;
+}
+
+bool isCSource(const QString &path)
+{
+    return QFileInfo(path).suffix().compare(QLatin1String("c"), Qt::CaseInsensitive) == 0;
+}
 }
 
 QString CppLanguagePlugin::languageName() const
@@ -151,16 +259,39 @@ QList<CodeSymbol> CppLanguagePlugin::documentSymbols(const QString &documentText
 {
     QList<CodeSymbol> symbols;
     const QStringList lines = codeWithoutCppStringsAndComments(documentText).split(QLatin1Char('\n'));
+    const QStringList rawLines = documentText.split(QLatin1Char('\n'));
     const QRegularExpression typePattern(
-        QStringLiteral(R"(^\s*(class|struct|enum|namespace)\s+([A-Za-z_][A-Za-z0-9_]*))"));
+        QStringLiteral(R"(^\s*(?:template\s*<[^>]*>\s*)?(class|struct|enum\s+class|enum\s+struct|enum|union|namespace)\s+(?:\[\[[^\]]*\]\]\s*)?([A-Za-z_][A-Za-z0-9_]*))"));
+    const QRegularExpression macroPattern(
+        QStringLiteral(R"(^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*))"));
+    const QRegularExpression aliasPattern(
+        QStringLiteral(R"(^\s*using\s+([A-Za-z_][A-Za-z0-9_]*)\s*=)"));
+    const QRegularExpression typedefPattern(
+        QStringLiteral(R"(^\s*typedef\b.*\b([A-Za-z_][A-Za-z0-9_]*)\s*;)"));
     const QRegularExpression functionPattern(
         QStringLiteral(R"(^\s*(?:[\w:<>,~*&]+\s+)+([A-Za-z_~][A-Za-z0-9_:~]*)\s*\([^;]*\)\s*(?:const\s*)?(?:noexcept\s*)?(?:\{|$))"));
     for (int line = 0; line < lines.size(); ++line) {
         const QString &text = lines.at(line);
         auto match = typePattern.match(text);
         if (match.hasMatch()) {
-            symbols.push_back({match.captured(2), match.captured(1), line,
-                               static_cast<int>(match.capturedStart(2)), 0});
+            if (!text.trimmed().endsWith(QLatin1Char(';')) || text.contains(QLatin1Char('{'))) {
+                symbols.push_back({match.captured(2),
+                                   match.captured(1).simplified().replace(QLatin1Char(' '), QLatin1Char('_')),
+                                   line, static_cast<int>(match.capturedStart(2)), 0});
+            }
+            continue;
+        }
+        match = macroPattern.match(rawLines.value(line));
+        if (match.hasMatch()) {
+            symbols.push_back({match.captured(1), QStringLiteral("macro"), line,
+                               static_cast<int>(match.capturedStart(1)), 0});
+            continue;
+        }
+        match = aliasPattern.match(text);
+        if (!match.hasMatch()) match = typedefPattern.match(text);
+        if (match.hasMatch()) {
+            symbols.push_back({match.captured(1), QStringLiteral("alias"), line,
+                               static_cast<int>(match.capturedStart(1)), 0});
             continue;
         }
         match = functionPattern.match(text);
@@ -423,4 +554,203 @@ QList<CodeDiagnostic> CppLanguagePlugin::diagnostics(const QString &documentText
         result.push_back(diagnostic(opening.line, 0,
                                     QStringLiteral("Preprocessor conditional is missing #endif")));
     return result;
+}
+
+RunConfiguration CppLanguagePlugin::runConfiguration(const QString &filePath) const
+{
+    // Header files cannot be run on their own.
+    const QString suffix = QFileInfo(filePath).suffix().toLower();
+    static const QSet<QString> headers{QStringLiteral("h"), QStringLiteral("hh"), QStringLiteral("hpp"),
+                                       QStringLiteral("hxx"), QStringLiteral("ixx"), QStringLiteral("cppm")};
+    if (headers.contains(suffix)) return {};
+    return runBuiltConfiguration(filePath);
+}
+
+RunConfiguration CppLanguagePlugin::buildConfiguration(const QString &filePath) const
+{
+    const Toolchain toolchain = findToolchain();
+    if (!toolchain.isValid()) return {};
+    const QSettings settings;
+    const QString output = builtExecutablePath(filePath);
+    QDir().mkpath(QFileInfo(output).absolutePath());
+    const bool isC = isCSource(filePath);
+    QString standard = settings.value(QStringLiteral("plugins/cpp/standard"),
+                                      QStringLiteral("c++20")).toString();
+    const QStringList extra = QProcess::splitCommand(
+        settings.value(QStringLiteral("plugins/cpp/flags"),
+                       toolchain.kind == CompilerKind::Msvc ? QStringLiteral("/W3 /Zi")
+                                                            : QStringLiteral("-Wall -Wextra -g")).toString());
+
+    RunConfiguration configuration;
+    configuration.workingDirectory = QFileInfo(filePath).absolutePath();
+    if (toolchain.kind == CompilerKind::Msvc) {
+        configuration.program = toolchain.compiler;
+        configuration.arguments = {QStringLiteral("/nologo"), QStringLiteral("/EHsc")};
+        if (!isC) configuration.arguments << QStringLiteral("/std:") + standard;
+        configuration.arguments << extra;
+        const QString directory = QFileInfo(output).absolutePath();
+        configuration.arguments << QStringLiteral("/Fe:") + QDir::toNativeSeparators(output)
+                                << QStringLiteral("/Fo:") + QDir::toNativeSeparators(directory + QLatin1Char('/'))
+                                << QStringLiteral("/Fd:") + QDir::toNativeSeparators(directory + QLatin1Char('/'))
+                                << QDir::toNativeSeparators(QFileInfo(filePath).absoluteFilePath());
+        return configuration;
+    }
+    configuration.program = isC ? toolchain.cCompiler : toolchain.compiler;
+    if (!isC) configuration.arguments << QStringLiteral("-std=") + standard;
+#ifdef Q_OS_WIN
+    // Static runtime so the built program also runs from a terminal without the compiler on PATH.
+    if (toolchain.kind == CompilerKind::Gcc) configuration.arguments << QStringLiteral("-static");
+#endif
+    configuration.arguments << QStringLiteral("-fdiagnostics-color=never") << extra
+                            << QDir::toNativeSeparators(QFileInfo(filePath).absoluteFilePath())
+                            << QStringLiteral("-o") << QDir::toNativeSeparators(output);
+    return configuration;
+}
+
+RunConfiguration CppLanguagePlugin::runBuiltConfiguration(const QString &filePath) const
+{
+    RunConfiguration configuration;
+    configuration.program = QDir::toNativeSeparators(builtExecutablePath(filePath));
+    configuration.workingDirectory = QFileInfo(filePath).absolutePath();
+    return configuration;
+}
+
+QList<BuildProblem> CppLanguagePlugin::parseBuildOutput(const QString &output,
+                                                         const QString &workingDirectory) const
+{
+    QList<BuildProblem> problems;
+    static const QRegularExpression gnuPattern(QStringLiteral(
+        R"(^(.+?):(\d+):(?:(\d+):)?\s*(warning|error|fatal error):\s*(.*)$)"));
+    static const QRegularExpression msvcPattern(QStringLiteral(
+        R"(^(.+?)\((\d+)(?:,(\d+))?\)\s*:\s*(warning|error|fatal error)\s+[A-Z]+\d+:\s*(.*)$)"));
+    static const QRegularExpression linkerPattern(QStringLiteral(
+        R"((undefined reference to .*|multiple definition of .*|cannot find -l.*|ld returned .*|LNK\d+:.*))"));
+    const auto resolve = [&workingDirectory](const QString &file) {
+        const QFileInfo info(file);
+        return info.isAbsolute() ? QDir::cleanPath(file)
+                                 : QDir::cleanPath(QDir(workingDirectory).filePath(file));
+    };
+    for (const QString &rawLine : output.split(QLatin1Char('\n'))) {
+        const QString line = rawLine.trimmed();
+        if (line.isEmpty()) continue;
+        auto match = gnuPattern.match(line);
+        if (!match.hasMatch()) match = msvcPattern.match(line);
+        if (match.hasMatch()) {
+            BuildProblem problem;
+            problem.filePath = resolve(match.captured(1));
+            problem.line = match.captured(2).toInt();
+            problem.column = match.captured(3).toInt();
+            problem.severity = match.captured(4) == QLatin1String("warning")
+                ? DiagnosticSeverity::Warning : DiagnosticSeverity::Error;
+            problem.message = match.captured(5);
+            problems.push_back(problem);
+            continue;
+        }
+        const auto linker = linkerPattern.match(line);
+        if (linker.hasMatch()) {
+            BuildProblem problem;
+            problem.message = linker.captured(1);
+            problems.push_back(problem);
+        }
+    }
+    return problems;
+}
+
+QString CppLanguagePlugin::toolchainHelp() const
+{
+    return tr("No C++ compiler was found. Install g++ or clang++ (for example MSYS2 MinGW, "
+              "or LLVM) and add it to PATH, or choose a compiler under Settings \u2192 C++.");
+}
+
+QString CppLanguagePlugin::settingsTitle() const
+{
+    return tr("C++");
+}
+
+QStringList CppLanguagePlugin::settingsKeywords() const
+{
+    return {QStringLiteral("c++"), QStringLiteral("compiler"), QStringLiteral("build"),
+            QStringLiteral("gcc"), QStringLiteral("clang"), QStringLiteral("standard"),
+            QStringLiteral("flags")};
+}
+
+QWidget *CppLanguagePlugin::createSettingsWidget(QWidget *parent)
+{
+    auto *page = new QWidget(parent);
+    page->setObjectName(QStringLiteral("cppSettingsPage"));
+    auto *layout = new QVBoxLayout(page);
+    auto *heading = new QLabel(tr("C++"), page);
+    heading->setProperty("settingsHeading", true);
+    layout->addWidget(heading);
+    auto *description = new QLabel(
+        tr("Build & Run compiles the current file with this compiler and runs the result."), page);
+    description->setWordWrap(true);
+    layout->addWidget(description);
+
+    auto *detected = new QLabel(page);
+    detected->setObjectName(QStringLiteral("cppDetectedCompiler"));
+    detected->setWordWrap(true);
+    layout->addWidget(detected);
+
+    auto *compilerRow = new QHBoxLayout;
+    auto *compiler = new QLineEdit(page);
+    compiler->setObjectName(QStringLiteral("cppCompilerPath"));
+    compiler->setPlaceholderText(tr("Compiler path (leave empty to auto-detect)"));
+    auto *browse = new QPushButton(tr("Browse…"), page);
+    compilerRow->addWidget(compiler, 1);
+    compilerRow->addWidget(browse);
+    layout->addLayout(compilerRow);
+
+    auto *standardRow = new QHBoxLayout;
+    standardRow->addWidget(new QLabel(tr("Language standard"), page));
+    auto *standard = new QComboBox(page);
+    standard->setObjectName(QStringLiteral("cppStandard"));
+    standard->addItems({QStringLiteral("c++11"), QStringLiteral("c++14"), QStringLiteral("c++17"),
+                        QStringLiteral("c++20"), QStringLiteral("c++23")});
+    standardRow->addWidget(standard);
+    standardRow->addStretch();
+    layout->addLayout(standardRow);
+
+    auto *flags = new QLineEdit(page);
+    flags->setObjectName(QStringLiteral("cppFlags"));
+    flags->setPlaceholderText(tr("Extra compiler flags, e.g. -Wall -Wextra -g -O2"));
+    layout->addWidget(flags);
+    layout->addStretch();
+
+    QSettings settings;
+    compiler->setText(settings.value(QStringLiteral("plugins/cpp/compiler")).toString());
+    standard->setCurrentText(settings.value(QStringLiteral("plugins/cpp/standard"),
+                                            QStringLiteral("c++20")).toString());
+    flags->setText(settings.value(QStringLiteral("plugins/cpp/flags")).toString());
+
+    const auto refreshDetected = [detected] {
+        const Toolchain toolchain = findToolchain();
+        detected->setText(toolchain.isValid()
+            ? tr("Using: %1").arg(QDir::toNativeSeparators(toolchain.compiler))
+            : tr("No compiler found."));
+    };
+    refreshDetected();
+    connect(compiler, &QLineEdit::editingFinished, page, [compiler, refreshDetected] {
+        QSettings().setValue(QStringLiteral("plugins/cpp/compiler"), compiler->text().trimmed());
+        refreshDetected();
+    });
+    connect(browse, &QPushButton::clicked, page, [compiler, page, refreshDetected] {
+        const QString path = QFileDialog::getOpenFileName(page, tr("Select C++ Compiler"));
+        if (path.isEmpty()) return;
+        compiler->setText(QDir::toNativeSeparators(path));
+        QSettings().setValue(QStringLiteral("plugins/cpp/compiler"), path);
+        refreshDetected();
+    });
+    connect(standard, &QComboBox::currentTextChanged, page, [](const QString &value) {
+        QSettings().setValue(QStringLiteral("plugins/cpp/standard"), value);
+    });
+    connect(flags, &QLineEdit::editingFinished, page, [flags] {
+        QSettings().setValue(QStringLiteral("plugins/cpp/flags"), flags->text().trimmed());
+    });
+    return page;
+}
+
+CommentSyntax CppLanguagePlugin::commentSyntax() const
+{
+    return {QStringLiteral("//"), QStringLiteral("/*"), QStringLiteral("*/")};
 }

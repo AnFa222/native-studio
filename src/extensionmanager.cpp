@@ -1,4 +1,5 @@
 #include "extensionmanager.h"
+#include "releasecatalog.h"
 
 #include "mainwindow.h"
 #include "projectexplorer.h"
@@ -143,6 +144,13 @@ ExtensionManager::ExtensionManager(MainWindow *window, QMenu *extensionsMenu, QO
     m_hostApi.set_file_decorations = &ExtensionManager::hostSetFileDecorations;
     m_hostApi.get_active_document_path = &ExtensionManager::hostGetActiveDocumentPath;
     m_hostApi.reveal_file_line = &ExtensionManager::hostRevealFileLine;
+    m_hostApi.get_breakpoints = &ExtensionManager::hostGetBreakpoints;
+    m_hostApi.set_breakpoint = &ExtensionManager::hostSetBreakpoint;
+    m_hostApi.set_execution_line = &ExtensionManager::hostSetExecutionLine;
+    m_hostApi.get_active_cursor = &ExtensionManager::hostGetActiveCursor;
+    m_hostApi.get_document_symbols = &ExtensionManager::hostGetDocumentSymbols;
+    m_hostApi.list_project_files = &ExtensionManager::hostListProjectFiles;
+    m_hostApi.read_project_file = &ExtensionManager::hostReadProjectFile;
 }
 
 ExtensionManager::~ExtensionManager()
@@ -173,6 +181,15 @@ QStringList ExtensionManager::disabledExtensionIds()
 void ExtensionManager::setDisabledExtensionIds(const QStringList &ids)
 {
     QSettings().setValue(QStringLiteral("extensions/disabled"), ids);
+}
+
+QString ExtensionManager::hostVersion()
+{
+#ifdef NATIVE_STUDIO_VERSION
+    return QStringLiteral(NATIVE_STUDIO_VERSION);
+#else
+    return QStringLiteral("0");
+#endif
 }
 
 QString ExtensionManager::bundledExtensionDirectory()
@@ -224,7 +241,7 @@ bool ExtensionManager::readManifest(const QString &path, bool bundled,
         QStringLiteral("editor.write"), QStringLiteral("editor.events"),
         QStringLiteral("filesystem.read"), QStringLiteral("process.execute"),
         QStringLiteral("settings"), QStringLiteral("ui.views"),
-        QStringLiteral("ui.filedecorations")
+        QStringLiteral("ui.filedecorations"), QStringLiteral("editor.debug")
     };
     const QJsonValue permissionValue = object.value(QStringLiteral("permissions"));
     if (!permissionValue.isUndefined() && !permissionValue.isArray()) {
@@ -237,6 +254,12 @@ bool ExtensionManager::readManifest(const QString &path, bool bundled,
             if (error) *error = QObject::tr("Unknown extension permission: %1").arg(value);
             return false;
         }
+    }
+    const QString minHostVersion = object.value(QStringLiteral("minHostVersion")).toString().trimmed();
+    if (!minHostVersion.isEmpty() && ReleaseCatalog::isNewerVersion(minHostVersion, hostVersion())) {
+        if (error) *error = QObject::tr("This extension needs Native Studio %1 or newer (this is %2).")
+            .arg(minHostVersion, hostVersion());
+        return false;
     }
     const uint32_t abiVersion = static_cast<uint32_t>(
         object.value(QStringLiteral("abiVersion")).toInt());
@@ -286,6 +309,7 @@ bool ExtensionManager::readManifest(const QString &path, bool bundled,
         info->name = object.value(QStringLiteral("name")).toString(id).trimmed();
         info->version = object.value(QStringLiteral("version")).toString().trimmed();
         info->description = object.value(QStringLiteral("description")).toString().trimmed();
+        info->minHostVersion = minHostVersion;
         info->author = object.value(QStringLiteral("author")).toString().trimmed();
         const QJsonArray permissionValues = object.value(QStringLiteral("permissions")).toArray();
         for (const QJsonValue &permission : permissionValues) {
@@ -992,7 +1016,9 @@ bool ExtensionManager::registerCommand(LoadedExtension *owner, const NsCommandSp
 bool ExtensionManager::registerEvent(LoadedExtension *owner, uint32_t eventType,
                                      NsEventCallback callback, void *userData)
 {
-    if (!owner || !callback || eventType != NS_EVENT_DOCUMENT_WILL_SAVE) return false;
+    if (!owner || !callback
+        || (eventType != NS_EVENT_DOCUMENT_WILL_SAVE && eventType != NS_EVENT_BREAKPOINTS_CHANGED))
+        return false;
     auto listener = std::make_unique<RegisteredEvent>();
     listener->owner = owner;
     listener->type = eventType;
@@ -1100,7 +1126,8 @@ bool ExtensionManager::registerView(LoadedExtension *owner, const NsViewSpec *vi
         || !validId.match(registered->dockObjectName).hasMatch()
         || (registered->defaultLocation != NS_VIEW_LOCATION_LEFT
             && registered->defaultLocation != NS_VIEW_LOCATION_RIGHT
-            && registered->defaultLocation != NS_VIEW_LOCATION_BOTTOM)
+            && registered->defaultLocation != NS_VIEW_LOCATION_BOTTOM
+            && registered->defaultLocation != NS_VIEW_LOCATION_EDITOR)
         || std::any_of(m_views.cbegin(), m_views.cend(), [&registered](const auto &existing) {
             return existing->id.compare(registered->id, Qt::CaseInsensitive) == 0
                 || existing->dockObjectName.compare(registered->dockObjectName,
@@ -1341,6 +1368,113 @@ int32_t ExtensionManager::hostRevealFileLine(void *hostContext, NsStringView pat
     if (!manager || !manager->m_window || line == 0
         || !manager->hasPermission(owner, QStringLiteral("editor.read"))) return 0;
     return manager->m_window->revealExtensionLocation(fromView(path), int(line)) ? 1 : 0;
+}
+
+size_t ExtensionManager::hostGetBreakpoints(void *hostContext, NsStringView path,
+                                            uint32_t *lines, size_t capacity)
+{
+    auto *owner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = owner ? owner->manager : nullptr;
+    if (!manager || !manager->m_window
+        || !manager->hasPermission(owner, QStringLiteral("editor.debug"))) return 0;
+    const QList<int> breakpoints = manager->m_window->breakpointsForFile(fromView(path));
+    if (lines)
+        for (size_t index = 0; index < capacity && index < size_t(breakpoints.size()); ++index)
+            lines[index] = uint32_t(breakpoints.at(int(index)));
+    return size_t(breakpoints.size());
+}
+
+int32_t ExtensionManager::hostSetBreakpoint(void *hostContext, NsStringView path, uint32_t line,
+                                            uint32_t enabled)
+{
+    auto *owner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = owner ? owner->manager : nullptr;
+    if (!manager || !manager->m_window || line == 0
+        || !manager->hasPermission(owner, QStringLiteral("editor.debug"))) return 0;
+    return manager->m_window->setBreakpointForFile(fromView(path), int(line), enabled != 0) ? 1 : 0;
+}
+
+int32_t ExtensionManager::hostSetExecutionLine(void *hostContext, NsStringView path, uint32_t line)
+{
+    auto *owner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = owner ? owner->manager : nullptr;
+    if (!manager || !manager->m_window
+        || !manager->hasPermission(owner, QStringLiteral("editor.debug"))) return 0;
+    return manager->m_window->setExecutionLineForFile(fromView(path), int(line)) ? 1 : 0;
+}
+
+namespace {
+size_t copyOut(const QByteArray &bytes, char *buffer, size_t capacity)
+{
+    const size_t required = static_cast<size_t>(bytes.size());
+    if (buffer && capacity >= required && required > 0) std::memcpy(buffer, bytes.constData(), required);
+    return required;
+}
+}
+
+int32_t ExtensionManager::hostGetActiveCursor(void *hostContext, uint32_t *line, uint32_t *column)
+{
+    auto *owner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = owner ? owner->manager : nullptr;
+    if (!manager || !manager->m_window || !line || !column
+        || !manager->hasPermission(owner, QStringLiteral("editor.read"))) return 0;
+    int l = 0;
+    int c = 0;
+    if (!manager->m_window->activeCursor(&l, &c)) return 0;
+    *line = uint32_t(l);
+    *column = uint32_t(c);
+    return 1;
+}
+
+size_t ExtensionManager::hostGetDocumentSymbols(void *hostContext, NsStringView path, char *buffer,
+                                                size_t capacity)
+{
+    auto *owner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = owner ? owner->manager : nullptr;
+    if (!manager || !manager->m_window
+        || !manager->hasPermission(owner, QStringLiteral("editor.read"))) return 0;
+    const QJsonArray symbols = manager->m_window->symbolsForExtension(fromView(path));
+    return copyOut(QJsonDocument(symbols).toJson(QJsonDocument::Compact), buffer, capacity);
+}
+
+size_t ExtensionManager::hostListProjectFiles(void *hostContext, char *buffer, size_t capacity)
+{
+    auto *owner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = owner ? owner->manager : nullptr;
+    if (!manager || !manager->m_window
+        || !manager->hasPermission(owner, QStringLiteral("filesystem.read"))) return 0;
+    const QStringList files = manager->m_window->projectFilesForExtension();
+    return copyOut(QJsonDocument(QJsonArray::fromStringList(files)).toJson(QJsonDocument::Compact), buffer, capacity);
+}
+
+size_t ExtensionManager::hostReadProjectFile(void *hostContext, NsStringView path, char *buffer,
+                                             size_t capacity)
+{
+    auto *owner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = owner ? owner->manager : nullptr;
+    if (!manager || !manager->m_window
+        || !manager->hasPermission(owner, QStringLiteral("filesystem.read"))) return 0;
+    return copyOut(manager->m_window->projectFileText(fromView(path)).toUtf8(), buffer, capacity);
+}
+
+void ExtensionManager::notifyBreakpointsChanged(const QString &filePath)
+{
+    if (m_shuttingDown) return;
+    const QByteArray file = filePath.toUtf8();
+    for (const auto &listener : m_events) {
+        if (listener->type != NS_EVENT_BREAKPOINTS_CHANGED || !listener->callback) continue;
+        const NsEventContext context{
+            sizeof(NsEventContext),
+            NS_EVENT_BREAKPOINTS_CHANGED,
+            {file.constData(), static_cast<size_t>(file.size())},
+            {nullptr, 0}
+        };
+        try {
+            listener->callback(listener->userData, &context);
+        } catch (...) {
+            qWarning() << "Native extension event callback threw an exception";
+        }
+    }
 }
 
 int32_t ExtensionManager::hostRegisterSettingsPage(void *hostContext,

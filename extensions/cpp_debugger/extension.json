@@ -1,0 +1,15 @@
+{
+  "manifestVersion": 1,
+  "id": "dev.nativestudio.cpp_debugger",
+  "name": "C++ Debugger (GDB)",
+  "version": "1.0.0",
+  "abiVersion": 1,
+  "description": "Debug C and C++ files with GDB: gutter breakpoints, stepping, call stack, local variables and program output. Builds a debug binary with the C++ plugin's compiler.",
+  "author": "Native Studio",
+  "permissions": ["ui.commands", "ui.views", "process.execute", "settings", "filesystem.read", "editor.read", "editor.debug", "editor.events"],
+  "binary": {
+    "windows": "native_cpp_debugger.dll",
+    "linux": "native_cpp_debugger.so",
+    "macos": "native_cpp_debugger.dylib"
+  }
+}

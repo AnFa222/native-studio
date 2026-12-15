@@ -1,6 +1,9 @@
 #pragma once
 
+#include "releasecatalog.h"
+
 #include <QDialog>
+#include <QJsonObject>
 #include <QList>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -36,9 +39,14 @@ private:
         QString author;
         QString manifestUrl;
         QString binaryUrl;
+        QString binarySha256;
+        QString manifestSha256;
         QStringList permissions;
+        QString minHostVersion;
     };
 
+    [[nodiscard]] static QList<CatalogEntry> parseCatalog(
+        const QJsonObject &index, const ReleaseCatalog::ReleaseInfo &release);
     [[nodiscard]] int selectedCatalogIndex() const;
     void rebuildTable();
     void downloadBinary(const CatalogEntry &entry, const QByteArray &manifestData);

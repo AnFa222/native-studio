@@ -1,0 +1,15 @@
+{
+  "manifestVersion": 1,
+  "id": "dev.nativestudio.markdown_preview",
+  "name": "Markdown Preview",
+  "version": "1.0.0",
+  "abiVersion": 1,
+  "description": "Live side-by-side preview of the active Markdown file, with tables, task lists, code blocks and local images.",
+  "author": "Native Studio",
+  "permissions": ["ui.commands", "ui.views", "editor.read"],
+  "binary": {
+    "windows": "native_markdown_preview.dll",
+    "linux": "native_markdown_preview.so",
+    "macos": "native_markdown_preview.dylib"
+  }
+}

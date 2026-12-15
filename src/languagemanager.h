@@ -62,6 +62,8 @@ public:
                                                 const QString &lineText) const;
     [[nodiscard]] QList<CodeSymbol> documentSymbols(const QString &filePath,
                                                     const QString &documentText) const;
+    [[nodiscard]] CommentSyntax commentSyntax(const QString &filePath) const;
+    [[nodiscard]] LanguageBuildProvider *buildProvider(const QString &filePath) const;
     [[nodiscard]] QList<LanguageStatusWidgetInfo> createStatusWidgets(QWidget *parent) const;
     [[nodiscard]] QList<LanguageSettingsPageInfo> createSettingsPages(QWidget *parent) const;
     [[nodiscard]] static QString userPluginDirectory();

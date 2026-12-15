@@ -1,0 +1,7 @@
+{
+    "name": "JSON Language Support",
+    "version": "1.0.0",
+    "language": "JSON",
+    "description": "JSON highlighting, live syntax errors, and a key outline.",
+    "extensions": ["json", "jsonc", "webmanifest", "geojson"]
+}

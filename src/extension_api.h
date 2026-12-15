@@ -42,6 +42,8 @@ typedef struct NsCommandContext {
 typedef void (*NsCommandCallback)(void *user_data, const NsCommandContext *context);
 
 #define NS_EVENT_DOCUMENT_WILL_SAVE 1u
+/* Fired when a breakpoint is added or removed in an editor; active_file_path is that file. */
+#define NS_EVENT_BREAKPOINTS_CHANGED 2u
 
 typedef struct NsEventContext {
     uint32_t struct_size;
@@ -90,7 +92,8 @@ typedef struct NsSettingsPageSpec {
 typedef enum NsViewLocation {
     NS_VIEW_LOCATION_LEFT = 1,
     NS_VIEW_LOCATION_RIGHT = 2,
-    NS_VIEW_LOCATION_BOTTOM = 3
+    NS_VIEW_LOCATION_BOTTOM = 3,
+    NS_VIEW_LOCATION_EDITOR = 4   /* opens as a tab in the large editor area */
 } NsViewLocation;
 
 /*
@@ -170,6 +173,30 @@ typedef struct NsHostApi {
                                     size_t decoration_count);
     size_t (*get_active_document_path)(void *host_context, char *buffer, size_t capacity);
     int32_t (*reveal_file_line)(void *host_context, NsStringView path, uint32_t line);
+    /* Requires the "editor.debug" permission. Lines are 1-based. */
+    size_t (*get_breakpoints)(void *host_context, NsStringView path, uint32_t *lines,
+                              size_t capacity);
+    int32_t (*set_breakpoint)(void *host_context, NsStringView path, uint32_t line,
+                              uint32_t enabled);
+    /* Marks the line a paused debugger is stopped on. line == 0 clears the marker. */
+    int32_t (*set_execution_line)(void *host_context, NsStringView path, uint32_t line);
+    /* Requires "editor.read". 1-based cursor of the active editor; returns 0 when there is none. */
+    int32_t (*get_active_cursor)(void *host_context, uint32_t *line, uint32_t *column);
+    /*
+     * Requires "editor.read". Symbols the language plugins report for a file (empty path = the
+     * active editor), as a UTF-8 JSON array of
+     *   {"name", "kind", "line", "column", "endLine", "depth"}   (lines 1-based, endLine inclusive).
+     * Returns the byte size needed; the buffer is only written when it is large enough.
+     */
+    size_t (*get_document_symbols)(void *host_context, NsStringView path, char *buffer,
+                                   size_t capacity);
+    /* Requires "filesystem.read". JSON array of absolute paths of the project's source files
+     * (those a language plugin supports; build and dependency folders are skipped). */
+    size_t (*list_project_files)(void *host_context, char *buffer, size_t capacity);
+    /* Requires "filesystem.read". Text of a project file (the editor's unsaved text if it is open).
+     * Files outside the project are refused. Returns the byte size needed, 0 on failure. */
+    size_t (*read_project_file)(void *host_context, NsStringView path, char *buffer,
+                                size_t capacity);
 } NsHostApi;
 
 typedef int32_t (*NsActivateCallback)(void *extension_context, const NsHostApi *host,

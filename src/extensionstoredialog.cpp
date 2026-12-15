@@ -1,6 +1,7 @@
 #include "extensionstoredialog.h"
 
 #include "extensionmanager.h"
+#include "releasecatalog.h"
 
 #include <QAbstractItemView>
 #include <QDialogButtonBox>
@@ -29,8 +30,6 @@
 
 namespace {
 constexpr int CatalogIndexRole = Qt::UserRole + 1;
-constexpr auto CatalogUrl =
-    "https://raw.githubusercontent.com/AnFa222/native-studio/main/extension-store/index.json";
 
 bool newerVersion(const QString &available, const QString &installed)
 {
@@ -40,12 +39,6 @@ bool newerVersion(const QString &available, const QString &installed)
     return available != installed;
 }
 
-void applyGitHubHeaders(QNetworkRequest &request)
-{
-    request.setRawHeader("User-Agent", "Native-Studio-Extension-Store");
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                         QNetworkRequest::NoLessSafeRedirectPolicy);
-}
 }
 
 ExtensionStoreDialog::ExtensionStoreDialog(ExtensionManager *manager, QWidget *parent)
@@ -143,10 +136,16 @@ void ExtensionStoreDialog::rebuildTable()
                 return item.id.compare(entry.id, Qt::CaseInsensitive) == 0;
             });
         const bool isInstalled = found != installed.cend();
-        const bool canUpdate = isInstalled && !found->bundled
+        // An update that is staged waits for a restart: the old version is still the loaded one.
+        const bool staged = isInstalled && found->pendingRestart;
+        const bool tooOld = !entry.minHostVersion.isEmpty()
+            && ReleaseCatalog::isNewerVersion(entry.minHostVersion, ExtensionManager::hostVersion());
+        const bool canUpdate = isInstalled && !found->bundled && !staged && !tooOld
             && newerVersion(entry.version, found->version);
         QString status = tr("Available");
-        if (isInstalled) status = canUpdate ? tr("Update available") : tr("Installed");
+        if (tooOld) status = tr("Needs Native Studio %1").arg(entry.minHostVersion);
+        else if (staged) status = tr("Restart required");
+        else if (isInstalled) status = canUpdate ? tr("Update available") : tr("Installed");
         const QStringList values{entry.name, entry.version, entry.author,
             isInstalled ? found->version : QStringLiteral("—"), status};
         for (int column = 0; column < values.size(); ++column) {
@@ -190,10 +189,16 @@ void ExtensionStoreDialog::updateSelection()
             return item.id.compare(entry.id, Qt::CaseInsensitive) == 0;
         });
     const bool isInstalled = found != installed.cend();
-    const bool canUpdate = isInstalled && !found->bundled
+    const bool staged = isInstalled && found->pendingRestart;
+    const bool tooOld = !entry.minHostVersion.isEmpty()
+        && ReleaseCatalog::isNewerVersion(entry.minHostVersion, ExtensionManager::hostVersion());
+    const bool canUpdate = isInstalled && !found->bundled && !staged && !tooOld
         && newerVersion(entry.version, found->version);
     m_install->setText(canUpdate ? tr("Update") : tr("Install"));
-    m_install->setEnabled(!isInstalled || canUpdate);
+    m_install->setEnabled(!staged && !tooOld && (!isInstalled || canUpdate));
+    m_install->setToolTip(tooOld ? tr("Needs Native Studio %1 or newer; this is %2. Update Native Studio first.")
+                                       .arg(entry.minHostVersion, ExtensionManager::hostVersion())
+                          : staged ? tr("Already installed or updated: restart Native Studio to finish.") : QString{});
     m_details->setText(tr("%1%2\nPermissions: %3")
         .arg(entry.description,
              entry.author.isEmpty() ? QString{} : tr(" — %1").arg(entry.author),
@@ -210,57 +215,84 @@ void ExtensionStoreDialog::setStatus(const QString &message, bool error)
 void ExtensionStoreDialog::refreshCatalog()
 {
     m_refresh->setEnabled(false);
-    setStatus(tr("Loading the GitHub extension store…"));
-    QNetworkRequest request(QUrl(QString::fromLatin1(CatalogUrl)));
-    applyGitHubHeaders(request);
+    setStatus(tr("Loading the extensions release…"));
+    QNetworkRequest request(ReleaseCatalog::releasesUrl());
+    ReleaseCatalog::applyHeaders(request);
     QNetworkReply *reply = m_network->get(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
-        m_refresh->setEnabled(true);
         if (reply->error() != QNetworkReply::NoError) {
+            m_refresh->setEnabled(true);
             setStatus(tr("Could not load the extension store: %1")
                           .arg(reply->errorString()), true);
             reply->deleteLater();
             return;
         }
-        QJsonParseError parseError;
-        const QJsonDocument document = QJsonDocument::fromJson(reply->readAll(), &parseError);
+        const auto release = ReleaseCatalog::selectRelease(
+            QJsonDocument::fromJson(reply->readAll()).array(),
+            QString::fromLatin1(ReleaseCatalog::ExtensionsTagPrefix));
         reply->deleteLater();
-        if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-            setStatus(tr("The extension store returned invalid JSON."), true);
+        const QString indexUrl = release.assetUrls.value(
+            QString::fromLatin1(ReleaseCatalog::IndexAssetName));
+        if (!release.isValid() || indexUrl.isEmpty()) {
+            m_refresh->setEnabled(true);
+            setStatus(tr("No extensions release (%1*) with an index.json was found.")
+                          .arg(QString::fromLatin1(ReleaseCatalog::ExtensionsTagPrefix)), true);
             return;
         }
-        QList<CatalogEntry> catalog;
-        for (const QJsonValue &value : document.object()
-                 .value(QStringLiteral("extensions")).toArray()) {
-            const QJsonObject object = value.toObject();
-            CatalogEntry entry;
-            entry.id = object.value(QStringLiteral("id")).toString().trimmed();
-            entry.name = object.value(QStringLiteral("name")).toString().trimmed();
-            entry.version = object.value(QStringLiteral("version")).toString().trimmed();
-            entry.description = object.value(QStringLiteral("description")).toString();
-            entry.author = object.value(QStringLiteral("author")).toString();
-            entry.manifestUrl = object.value(QStringLiteral("manifestUrl")).toString();
-#ifdef Q_OS_WIN
-            entry.binaryUrl = object.value(QStringLiteral("binaries")).toObject()
-                                  .value(QStringLiteral("windows")).toString();
-#elif defined(Q_OS_MACOS)
-            entry.binaryUrl = object.value(QStringLiteral("binaries")).toObject()
-                                  .value(QStringLiteral("macos")).toString();
-#else
-            entry.binaryUrl = object.value(QStringLiteral("binaries")).toObject()
-                                  .value(QStringLiteral("linux")).toString();
-#endif
-            for (const QJsonValue &permission : object.value(QStringLiteral("permissions")).toArray())
-                entry.permissions.push_back(permission.toString());
-            if (!entry.id.isEmpty() && !entry.name.isEmpty() && !entry.version.isEmpty()
-                && !entry.manifestUrl.isEmpty() && !entry.binaryUrl.isEmpty()
-                && QUrl(entry.manifestUrl).isValid() && QUrl(entry.binaryUrl).isValid())
-                catalog.push_back(std::move(entry));
-        }
-        m_catalog = std::move(catalog);
-        rebuildTable();
-        setStatus(tr("%1 extension(s) available from GitHub.").arg(m_catalog.size()));
+        QNetworkRequest indexRequest{QUrl(indexUrl)};
+        ReleaseCatalog::applyHeaders(indexRequest);
+        QNetworkReply *indexReply = m_network->get(indexRequest);
+        connect(indexReply, &QNetworkReply::finished, this, [this, indexReply, release] {
+            m_refresh->setEnabled(true);
+            if (indexReply->error() != QNetworkReply::NoError) {
+                setStatus(tr("Could not load the extension index: %1")
+                              .arg(indexReply->errorString()), true);
+                indexReply->deleteLater();
+                return;
+            }
+            QJsonParseError parseError;
+            const QJsonDocument document = QJsonDocument::fromJson(ReleaseCatalog::withoutBom(indexReply->readAll()), &parseError);
+            indexReply->deleteLater();
+            if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+                setStatus(tr("The extension index is not valid JSON."), true);
+                return;
+            }
+            m_catalog = parseCatalog(document.object(), release);
+            rebuildTable();
+            setStatus(tr("%1 extension(s) available in release %2.")
+                          .arg(m_catalog.size()).arg(release.tag));
+        });
     });
+}
+
+QList<ExtensionStoreDialog::CatalogEntry> ExtensionStoreDialog::parseCatalog(
+    const QJsonObject &index, const ReleaseCatalog::ReleaseInfo &release)
+{
+    QList<CatalogEntry> catalog;
+    for (const QJsonValue &value : index.value(QStringLiteral("extensions")).toArray()) {
+        const QJsonObject object = ReleaseCatalog::resolveVersion(value.toObject());
+        CatalogEntry entry;
+        entry.id = object.value(QStringLiteral("id")).toString().trimmed();
+        entry.name = object.value(QStringLiteral("name")).toString().trimmed();
+        entry.version = object.value(QStringLiteral("version")).toString().trimmed();
+        entry.description = object.value(QStringLiteral("description")).toString();
+        entry.author = object.value(QStringLiteral("author")).toString();
+        const QJsonObject manifest = object.value(QStringLiteral("manifest")).toObject();
+        entry.manifestUrl = release.assetUrls.value(
+            manifest.value(QStringLiteral("file")).toString());
+        entry.manifestSha256 = manifest.value(QStringLiteral("sha256")).toString();
+        const auto binary = ReleaseCatalog::platformAsset(
+            object.value(QStringLiteral("binaries")).toObject(), release);
+        entry.binaryUrl = binary.url;
+        entry.binarySha256 = binary.sha256;
+        entry.minHostVersion = object.value(QStringLiteral("minHostVersion")).toString().trimmed();
+        for (const QJsonValue &permission : object.value(QStringLiteral("permissions")).toArray())
+            entry.permissions.push_back(permission.toString());
+        if (!entry.id.isEmpty() && !entry.name.isEmpty() && !entry.version.isEmpty()
+            && !entry.manifestUrl.isEmpty() && binary.isValid())
+            catalog.push_back(std::move(entry));
+    }
+    return catalog;
 }
 
 void ExtensionStoreDialog::installOrUpdateSelected()
@@ -281,7 +313,7 @@ void ExtensionStoreDialog::installOrUpdateSelected()
     m_install->setEnabled(false);
     setStatus(tr("Downloading %1 manifest…").arg(entry.name));
     QNetworkRequest request(QUrl(entry.manifestUrl));
-    applyGitHubHeaders(request);
+    ReleaseCatalog::applyHeaders(request);
     QNetworkReply *reply = m_network->get(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply, entry] {
         if (reply->error() != QNetworkReply::NoError) {
@@ -292,6 +324,12 @@ void ExtensionStoreDialog::installOrUpdateSelected()
         }
         const QByteArray data = reply->readAll();
         reply->deleteLater();
+        if (!entry.manifestSha256.isEmpty()
+            && !ReleaseCatalog::sha256Matches(data, entry.manifestSha256)) {
+            setStatus(tr("The downloaded manifest failed its checksum check."), true);
+            updateSelection();
+            return;
+        }
         downloadBinary(entry, data);
     });
 }
@@ -299,7 +337,7 @@ void ExtensionStoreDialog::installOrUpdateSelected()
 void ExtensionStoreDialog::downloadBinary(const CatalogEntry &entry,
                                            const QByteArray &manifestData)
 {
-    const QJsonDocument manifest = QJsonDocument::fromJson(manifestData);
+    const QJsonDocument manifest = QJsonDocument::fromJson(ReleaseCatalog::withoutBom(manifestData));
     if (!manifest.isObject() || manifest.object().value(QStringLiteral("id")).toString()
             .compare(entry.id, Qt::CaseInsensitive) != 0) {
         setStatus(tr("The downloaded manifest does not match the catalog entry."), true);
@@ -349,7 +387,7 @@ void ExtensionStoreDialog::requestBinary(const CatalogEntry &entry,
                                          int retriesRemaining)
 {
     QNetworkRequest request(QUrl(entry.binaryUrl));
-    applyGitHubHeaders(request);
+    ReleaseCatalog::applyHeaders(request);
     request.setRawHeader("Accept", "application/octet-stream");
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute,
                          QNetworkRequest::AlwaysNetwork);
@@ -378,6 +416,11 @@ void ExtensionStoreDialog::requestBinary(const CatalogEntry &entry,
         QFile binary(m_downloadDirectory->filePath(binaryName));
         const QByteArray data = reply->readAll();
         reply->deleteLater();
+        if (!ReleaseCatalog::sha256Matches(data, entry.binarySha256)) {
+            setStatus(tr("The downloaded binary failed its SHA-256 check and was discarded."), true);
+            updateSelection();
+            return;
+        }
         if (data.isEmpty() || !binary.open(QIODevice::WriteOnly)
             || binary.write(data) != data.size()) {
             setStatus(tr("Could not stage the downloaded extension binary."), true);

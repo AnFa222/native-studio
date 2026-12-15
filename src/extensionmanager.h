@@ -33,6 +33,7 @@ struct NativeExtensionInfo
     QString filePath;
     QString manifestPath;
     QStringList permissions;
+    QString minHostVersion;     // optional: oldest Native Studio this extension works with
     uint32_t abiVersion = 0;
     bool bundled = false;
     bool enabled = true;
@@ -57,6 +58,8 @@ public:
     ExtensionManager(MainWindow *window, QMenu *extensionsMenu, QObject *parent = nullptr);
     ~ExtensionManager() override;
 
+    // The running Native Studio version (e.g. "0.25.0").
+    [[nodiscard]] static QString hostVersion();
     int loadExtensions(const QString &directory, bool bundled = false);
     int loadDefaultExtensions();
     void loadDefaultExtensionsAsync();
@@ -71,6 +74,7 @@ public:
     void notifyProjectChanged(const QString &projectRoot);
     [[nodiscard]] QList<ExtensionSettingsPageInfo> createSettingsPages(QWidget *parent) const;
     void notifyDocumentWillSave();
+    void notifyBreakpointsChanged(const QString &filePath);
     bool importExtension(const QString &manifestPath, QString *error = nullptr,
                          bool *restartRequired = nullptr);
     bool setExtensionEnabled(const QString &id, bool enabled, QString *error = nullptr);
@@ -136,7 +140,16 @@ private:
                                              void *userData);
     static size_t hostGetActiveDocumentText(void *hostContext, char *buffer, size_t capacity);
     static size_t hostGetActiveDocumentPath(void *hostContext, char *buffer, size_t capacity);
+    static int32_t hostGetActiveCursor(void *hostContext, uint32_t *line, uint32_t *column);
+    static size_t hostGetDocumentSymbols(void *hostContext, NsStringView path, char *buffer, size_t capacity);
+    static size_t hostListProjectFiles(void *hostContext, char *buffer, size_t capacity);
+    static size_t hostReadProjectFile(void *hostContext, NsStringView path, char *buffer, size_t capacity);
     static int32_t hostRevealFileLine(void *hostContext, NsStringView path, uint32_t line);
+    static size_t hostGetBreakpoints(void *hostContext, NsStringView path, uint32_t *lines,
+                                     size_t capacity);
+    static int32_t hostSetBreakpoint(void *hostContext, NsStringView path, uint32_t line,
+                                     uint32_t enabled);
+    static int32_t hostSetExecutionLine(void *hostContext, NsStringView path, uint32_t line);
     static int32_t hostRegisterSettingsPage(void *hostContext, NsExtensionHandle extension,
                                             const NsSettingsPageSpec *page);
     static size_t hostGetExtensionSetting(void *hostContext, NsExtensionHandle extension,

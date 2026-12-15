@@ -1,11 +1,18 @@
 #pragma once
 
 #include <QMainWindow>
+#include <QRegularExpression>
+#include <QPointer>
 #include <QStringList>
 #include <QVariant>
 
+#include "languageplugin.h"
+
+struct ProjectTask;
+class UpdateChecker;
 class CodeEditor;
 class QAction;
+class QJsonArray;
 class QDragEnterEvent;
 class QDropEvent;
 class QIcon;
@@ -17,12 +24,15 @@ class LanguageManager;
 class ExtensionManager;
 class ProjectExplorer;
 class QDockWidget;
+class QPlainTextEdit;
+class QProcess;
 class QTabWidget;
 class QTreeWidget;
 class QSplitter;
 class TerminalWidget;
 class QTreeView;
 class QToolButton;
+class QWidget;
 class ProjectSearchWidget;
 struct ExplorerFileDecoration;
 
@@ -46,6 +56,8 @@ public:
     void startDeferredServices();
     void loadServicesNow();
     void restoreSessionDeferred();
+    [[nodiscard]] static QString sessionFilePath();       // where the open tabs are remembered
+    [[nodiscard]] bool sessionAutosaveActive() const { return m_sessionAutosave; }
     bool restoreWindowLayout();
     void showExtensionMessage(const QString &message, int timeoutMs = 3000);
     bool insertExtensionText(const QString &text);
@@ -54,11 +66,20 @@ public:
                              const QString &workingDirectory = {});
     bool showExtensionView(const QString &viewId);
     bool revealExtensionLocation(const QString &path, int line);
+    // Data for native extensions (see extension_api.h).
+    bool activeCursor(int *line, int *column) const;
+    [[nodiscard]] QJsonArray symbolsForExtension(const QString &path) const;
+    [[nodiscard]] QStringList projectFilesForExtension() const;
+    [[nodiscard]] QString projectFileText(const QString &path) const;
     void setExtensionFileDecorations(const QString &extensionId,
                                      const QList<ExplorerFileDecoration> &decorations);
+    [[nodiscard]] QList<int> breakpointsForFile(const QString &path) const;
+    bool setBreakpointForFile(const QString &path, int line, bool enabled);
+    bool setExecutionLineForFile(const QString &path, int line);
 
 signals:
     void servicesLoaded();
+    void breakpointsChanged(const QString &path);
 
 public slots:
     void openProject(const QString &directory);
@@ -75,6 +96,11 @@ private slots:
     void chooseFile();
     void chooseProject();
     void closeProject();
+    void runProjectTask();
+    void configureTasks();
+    void terminateTask();
+    void checkForUpdates(bool userInitiated);
+    void showQuickFixes(CodeEditor *editor, int line);
     bool saveCurrentFile();
     bool saveCurrentFileAs();
     void closeTab(int index);
@@ -83,9 +109,25 @@ private slots:
     void manageExtensions();
     void showExtensionStore();
     void runCurrentFile();
+    void buildCurrentFile();
+    void showCommandPalette();
+    void resetLayout();
+    void goToDefinition(const QString &word);
+    void showSymbolPicker(bool wholeProject);
+    void renameSymbol();
+    void updateBreadcrumbs();
+    int applyReplaceToPath(const QString &path, const QRegularExpression &regex,
+                           const QString &replacement, int onlyLine, bool literal);
+    [[nodiscard]] QStringList projectSourceFiles(int budget) const;
+    void showIndentationMenu();
+    void showEncodingMenu();
+    void showLineEndingMenu();
+    void showLanguageMenu();
     void quickOpen();
     void showProjectSearch();
     void splitEditorRight();
+    void setEditorSplit(bool split);
+    void updateSplitActionState();
     void showKeybindings();
     void newTerminal();
     void newPowerShellTerminal();
@@ -119,6 +161,9 @@ private:
     void applyTheme();
     void applySettings();
     void updateRunAction();
+    void updateFormatStatus();
+    void startBuild(bool thenRun);
+    void runBuiltOrInterpreted(const QString &path);
     void updateLanguageFeatures(CodeEditor *editor);
     void refreshLanguageFeatures();
     void rebuildLanguageStatusWidgets();
@@ -131,6 +176,16 @@ private:
     void restoreSession();
     void restoreNextSessionDocument();
     void applyStoredKeybindings();
+    void configureDockWidget(QDockWidget *dock);
+    void beginDockDrag(QDockWidget *dock);
+    void updateDockDrag(QDockWidget *dock, const QPoint &globalPosition);
+    void finishDockDrag(QDockWidget *dock, const QPoint &globalPosition, bool cancelled);
+    [[nodiscard]] QDockWidget *dockAt(const QPoint &position, QDockWidget *exclude) const;
+    [[nodiscard]] QRect dockDropGeometry(const QPoint &position) const;
+    bool placeDockWidget(QDockWidget *dock, const QPoint &position);
+    void moveDockToEditor(QDockWidget *dock);
+    bool restoreDockedView(QWidget *widget);
+    QHash<QWidget *, QPointer<QDockWidget>> m_dockedInEditor;
     TerminalWidget *createTerminal(const QString &title, const QString &program = {},
                                    const QStringList &arguments = {});
     void updateTerminalCloseButtons();
@@ -140,6 +195,7 @@ private:
 
     QTabWidget *m_tabs = nullptr;
     QTabWidget *m_secondaryTabs = nullptr;
+    QAction *m_splitEditorAction = nullptr;
     QTabWidget *m_activeTabs = nullptr;
     QSplitter *m_editorSplitter = nullptr;
     ProjectExplorer *m_projectExplorer = nullptr;
@@ -154,7 +210,17 @@ private:
     QTreeWidget *m_problemsTree = nullptr;
     QDockWidget *m_outlineDock = nullptr;
     QTreeWidget *m_outlineTree = nullptr;
+    QWidget *m_breadcrumbBar = nullptr;
+    QLabel *m_breadcrumbLabel = nullptr;
+    QTimer *m_breadcrumbTimer = nullptr;
+    QPointer<CodeEditor> m_breadcrumbEditor;
+    mutable QPointer<CodeEditor> m_lastEditor;   // last editor shown, for dock views opened as tabs
+    int m_breadcrumbRevision = -1;
+    QList<CodeSymbol> m_breadcrumbSymbols;
     QDockWidget *m_searchDock = nullptr;
+    QWidget *m_dockDropOverlay = nullptr;
+    QDockWidget *m_draggedDock = nullptr;
+    QPoint m_dockDragOffset;
     ProjectSearchWidget *m_projectSearch = nullptr;
     QAction *m_runAction = nullptr;
     QAction *m_closeProjectAction = nullptr;
@@ -165,6 +231,21 @@ private:
     QToolButton *m_findCaseSensitive = nullptr;
     QMenu *m_extensionsMenu = nullptr;
     QLabel *m_cursorStatus = nullptr;
+    QToolButton *m_indentStatus = nullptr;
+    QToolButton *m_encodingStatus = nullptr;
+    QToolButton *m_eolStatus = nullptr;
+    QToolButton *m_languageStatus = nullptr;
+    QAction *m_buildAction = nullptr;
+    QProcess *m_buildProcess = nullptr;
+    QProcess *m_taskProcess = nullptr;
+    UpdateChecker *m_updateChecker = nullptr;
+    QToolButton *m_updatesButton = nullptr;
+    QAction *m_terminateTaskAction = nullptr;
+    void startTask(const ProjectTask &task);
+    int quickPick(const QString &title, const QStringList &items, const QString &placeholder = {});
+    QList<BuildProblem> m_buildProblems;
+    QDockWidget *m_outputDock = nullptr;
+    QPlainTextEdit *m_outputView = nullptr;
     struct LanguageStatusItem {
         QWidget *widget = nullptr;
         QStringList extensions;
@@ -175,6 +256,12 @@ private:
     bool m_languageLoadingDone = false;
     bool m_extensionLoadingDone = false;
     QVariantList m_pendingSessionDocuments;
+    QTimer *m_sessionSaveTimer = nullptr;
+    QAction *m_gitMarkersAction = nullptr;
+    QAction *m_gitBlameAction = nullptr;
+    bool m_sessionAutosave = false;      // only after the saved session has been restored
+    void scheduleSessionSave();
+    void startSessionAutosave();
     int m_sessionDocumentIndex = 0;
     int m_sessionPrimaryIndex = 0;
     int m_sessionSecondaryIndex = -1;

@@ -33,6 +33,7 @@ private:
         QStringList extensions;
         QString version;
         QString downloadUrl;
+        QString sha256;
     };
 
     void refreshTable();

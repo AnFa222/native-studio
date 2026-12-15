@@ -110,12 +110,20 @@ int32_t activate(void *, const NsHostApi *host, NsExtensionHandle extension)
     const NsSettingSpec settings[]{
         {sizeof(NsSettingSpec), view("git_path"), view("Git executable"),
          view("Executable name or absolute path used for Git and GitHub authentication."),
-         NS_SETTING_TEXT, view("git"), 0, 0, nullptr, 0}
+         NS_SETTING_TEXT, view("git"), 0, 0, nullptr, 0},
+        {sizeof(NsSettingSpec), view("change_markers"), view("Change markers in the gutter"),
+         view("Colour bars next to the line numbers: green for added lines, blue for changed lines, red where lines "
+              "were deleted (compared with the last commit). Also in View > Git Change Markers."),
+         NS_SETTING_BOOLEAN, view("true"), 0, 0, nullptr, 0},
+        {sizeof(NsSettingSpec), view("inline_blame"), view("Blame on the current line"),
+         view("Shows who last changed the line under the cursor, and when, after the code. "
+              "Also in View > Git Blame on Current Line."),
+         NS_SETTING_BOOLEAN, view("false"), 0, 0, nullptr, 0}
     };
     const NsSettingsPageSpec settingsPage{
         sizeof(NsSettingsPageSpec), view("Git"),
         view("Configure the bundled native Git integration."),
-        view("git github source control credential manager login pull push"), settings, 1
+        view("git github source control credential manager login pull push blame gutter markers"), settings, 3
     };
     const NsCommandSpec command{
         sizeof(NsCommandSpec),
@@ -164,7 +172,7 @@ const NsExtensionDescriptor descriptor{
     NS_EXTENSION_ABI_VERSION,
     view("dev.nativestudio.git"),
     view("Git"),
-    view("1.3.1"),
+    view("1.3.2"),
     nullptr,
     &activate,
     &deactivate

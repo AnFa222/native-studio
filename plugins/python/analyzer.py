@@ -362,7 +362,7 @@ class StyleAndFlowAnalyzer(ast.NodeVisitor):
 
     def visit_Compare(self, node):
         operands = [node.left] + list(node.comparators)
-        if any(isinstance(item, ast.Constant) and item.value in (None, True, False)
+        if any(isinstance(item, ast.Constant) and (item.value is None or item.value is True or item.value is False)
                for item in operands) and any(isinstance(op, (ast.Eq, ast.NotEq)) for op in node.ops):
             self.reporter.add(node, "Use 'is' or 'is not' when comparing with None or booleans")
         self.generic_visit(node)

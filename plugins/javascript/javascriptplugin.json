@@ -1,0 +1,7 @@
+{
+    "name": "JavaScript Language Support",
+    "version": "1.0.0",
+    "language": "JavaScript",
+    "description": "JavaScript highlighting, bracket diagnostics, symbols, and Run with Node.js.",
+    "extensions": ["js", "mjs", "cjs", "jsx"]
+}

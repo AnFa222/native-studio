@@ -240,6 +240,25 @@ void PythonDebuggerWidget::setScriptPath(const QString &path)
         ? tr("No Python file selected") : QDir::toNativeSeparators(m_scriptPath));
     m_status->setText(m_scriptPath.isEmpty()
         ? tr("Open a saved Python file to start debugging.") : tr("Ready to debug."));
+    refreshBreakpoints();
+}
+
+void PythonDebuggerWidget::setBreakpointBackend(
+    std::function<QList<int>(const QString &)> getter,
+    std::function<bool(const QString &, int, bool)> setter,
+    std::function<void(const QString &, int)> executionLine)
+{
+    m_breakpointGetter = std::move(getter);
+    m_breakpointSetter = std::move(setter);
+    m_executionLineSetter = std::move(executionLine);
+    refreshBreakpoints();
+}
+
+void PythonDebuggerWidget::refreshBreakpoints()
+{
+    if (!m_breakpointGetter || m_scriptPath.isEmpty()) return;
+    m_breakpoints->clear();
+    for (int line : m_breakpointGetter(m_scriptPath)) m_breakpoints->addItem(QString::number(line));
 }
 
 void PythonDebuggerWidget::setPathProvider(std::function<QString()> provider)
@@ -260,6 +279,10 @@ void PythonDebuggerWidget::setLocationRevealer(
 QStringList PythonDebuggerWidget::breakpointArguments() const
 {
     QStringList lines;
+    if (m_breakpointGetter && !m_scriptPath.isEmpty()) {
+        for (int line : m_breakpointGetter(m_scriptPath)) lines.push_back(QString::number(line));
+        return lines;
+    }
     for (int row = 0; row < m_breakpoints->count(); ++row)
         lines.push_back(m_breakpoints->item(row)->text());
     return lines;
@@ -310,6 +333,7 @@ void PythonDebuggerWidget::sendCommand(const QByteArray &command)
 {
     if (m_process->state() == QProcess::NotRunning) return;
     m_process->write(command + '\n');
+    if (m_executionLineSetter) m_executionLineSetter(m_scriptPath, 0);
     setPaused(false);
     m_status->setText(tr("Running…"));
 }
@@ -317,6 +341,12 @@ void PythonDebuggerWidget::sendCommand(const QByteArray &command)
 void PythonDebuggerWidget::addBreakpoint()
 {
     const QString line = QString::number(m_breakpointLine->value());
+    if (m_breakpointSetter && !m_scriptPath.isEmpty()) {
+        if (!m_breakpointSetter(m_scriptPath, m_breakpointLine->value(), true))
+            m_status->setText(tr("Open the file in the editor to set breakpoints."));
+        refreshBreakpoints();
+        return;
+    }
     if (m_breakpoints->findItems(line, Qt::MatchExactly).isEmpty()) {
         m_breakpoints->addItem(line);
         m_breakpoints->sortItems();
@@ -325,6 +355,12 @@ void PythonDebuggerWidget::addBreakpoint()
 
 void PythonDebuggerWidget::removeBreakpoint()
 {
+    if (m_breakpointSetter && !m_scriptPath.isEmpty()) {
+        const auto selected = m_breakpoints->selectedItems();
+        for (const auto *item : selected) m_breakpointSetter(m_scriptPath, item->text().toInt(), false);
+        refreshBreakpoints();
+        return;
+    }
     qDeleteAll(m_breakpoints->selectedItems());
 }
 
@@ -377,7 +413,8 @@ void PythonDebuggerWidget::handleDebugMessage(const QByteArray &json)
         m_status->setText(tr("Paused at line %1 in %2").arg(line)
             .arg(message.value(QStringLiteral("function")).toString()));
         setPaused(true);
-        if (m_locationRevealer) m_locationRevealer(path, line);
+        if (m_executionLineSetter) m_executionLineSetter(path, line);
+        else if (m_locationRevealer) m_locationRevealer(path, line);
     } else if (event == QStringLiteral("exception")) {
         m_status->setText(tr("Stopped on an unhandled exception."));
         m_output->appendPlainText(message.value(QStringLiteral("traceback")).toString());
@@ -395,6 +432,7 @@ void PythonDebuggerWidget::setPaused(bool paused)
 
 void PythonDebuggerWidget::processFinished()
 {
+    if (m_executionLineSetter) m_executionLineSetter(m_scriptPath, 0);
     readStandardOutput();
     readStandardError();
     setPaused(false);
