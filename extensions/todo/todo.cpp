@@ -257,8 +257,6 @@ int32_t activate(void *, const NsHostApi *host, NsExtensionHandle extension)
     host->add_menu_action(host->host_context, extension, view("Todo"), view("Show Todo List"), view("dev.nativestudio.todo.show"));
     host->add_menu_action(host->host_context, extension, view("Todo"), view("Add Todo for This Line"),
                           view("dev.nativestudio.todo.add_for_line"));
-    if (host->add_toolbar_action)
-        host->add_toolbar_action(host->host_context, extension, view("Todo"), view("Show the todo list"), view("dev.nativestudio.todo.show"));
     for (const uint32_t type : {NS_EVENT_DOCUMENT_OPENED, NS_EVENT_DOCUMENT_SAVED, NS_EVENT_ACTIVE_DOCUMENT_CHANGED,
                                 NS_EVENT_DOCUMENT_CHANGED, NS_EVENT_PROJECT_CHANGED})
         host->register_event_listener(host->host_context, extension, type, &onEvent, nullptr);
@@ -273,7 +271,7 @@ void deactivate(void *)
 
 const NsExtensionDescriptor descriptor{
     sizeof(NsExtensionDescriptor), NS_EXTENSION_ABI_VERSION,
-    view("dev.nativestudio.todo"), view("Todo"), view("1.0.0"), nullptr, &activate, &deactivate
+    view("dev.nativestudio.todo"), view("Todo"), view("1.0.1"), nullptr, &activate, &deactivate
 };
 }
 

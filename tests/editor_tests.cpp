@@ -865,6 +865,23 @@ void EditorTests::extensionManagerShowsManifestControls()
     QCoreApplication::processEvents();
     QVERIFY(toggle->isEnabled());
     QVERIFY(!remove->isEnabled());
+
+    // Permissions are not in the details text: a link-style button opens them in a popup.
+    auto *link = dialog.findChild<QPushButton *>(QStringLiteral("viewExtensionPermissions"));
+    auto *details = dialog.findChild<QLabel *>(QStringLiteral("extensionDetails"));
+    QVERIFY(link != nullptr && details != nullptr);
+    QVERIFY(!link->isHidden());
+    QVERIFY(!details->text().contains(QStringLiteral("Permissions")));
+    bool popupShown = false;
+    QTimer::singleShot(300, [&popupShown] {
+        auto *popup = QApplication::activeModalWidget();
+        if (!popup) return;
+        popupShown = popup->objectName() == QStringLiteral("extensionPermissionsDialog")
+            && popup->findChild<QLabel *>(QStringLiteral("extensionPermissionsText"))->text().contains(QStringLiteral("(editor.read)"));
+        popup->close();
+    });
+    link->click();
+    QVERIFY(popupShown);
 }
 
 void EditorTests::extensionStoreHasMarketplaceControls()

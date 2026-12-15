@@ -258,9 +258,9 @@ typedef struct NsHostApi {
      * extension's own commands. */
     int32_t (*add_menu_action)(void *host_context, NsExtensionHandle extension, NsStringView menu,
                                NsStringView title, NsStringView command_id);
-    /* "ui.menus": adds a button to the extension tool bar that runs one of this extension's commands. */
-    int32_t (*add_toolbar_action)(void *host_context, NsExtensionHandle extension, NsStringView title,
-                                  NsStringView tooltip, NsStringView command_id);
+    /* Reserved: formerly add_toolbar_action, removed (there is no extension tool bar). Always NULL; the slot
+     * stays so extensions built for 0.26.0 keep finding the later functions where they expect them. */
+    void *reserved_toolbar;
     /* "ui.statusbar": a clickable item in the status bar; empty text removes it. command_id may be empty. */
     int32_t (*set_status_item)(void *host_context, NsExtensionHandle extension, NsStringView id,
                                NsStringView text, NsStringView tooltip, NsStringView command_id);

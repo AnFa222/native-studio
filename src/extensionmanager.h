@@ -68,6 +68,9 @@ public:
     [[nodiscard]] static QString describePermission(const QString &permission);
     // One line per permission: "Plain description (permission.id)".
     [[nodiscard]] static QStringList describePermissions(const QStringList &permissions);
+    // A link-style button that opens a popup listing what an extension may do (kept out of the details text).
+    [[nodiscard]] static class QPushButton *createPermissionsLink(class QWidget *parent);
+    static void showPermissionsDialog(class QWidget *parent, const QString &extensionName, const QStringList &permissions);
     int loadExtensions(const QString &directory, bool bundled = false);
     int loadDefaultExtensions();
     void loadDefaultExtensionsAsync();
@@ -196,8 +199,6 @@ private:
                                             const NsEditorDecoration *decorations, size_t count);
     static int32_t hostAddMenuAction(void *hostContext, NsExtensionHandle extension, NsStringView menu,
                                      NsStringView title, NsStringView commandId);
-    static int32_t hostAddToolbarAction(void *hostContext, NsExtensionHandle extension, NsStringView title,
-                                        NsStringView tooltip, NsStringView commandId);
     static int32_t hostSetStatusItem(void *hostContext, NsExtensionHandle extension, NsStringView id,
                                      NsStringView text, NsStringView tooltip, NsStringView commandId);
     static int32_t hostWriteProjectFile(void *hostContext, NsStringView path, NsStringView text);

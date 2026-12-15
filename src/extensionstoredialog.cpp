@@ -102,6 +102,13 @@ ExtensionStoreDialog::ExtensionStoreDialog(ExtensionManager *manager, QWidget *p
     layout->addLayout(searchRow);
     layout->addWidget(m_table, 1);
     layout->addWidget(m_details);
+    m_permissionsLink = ExtensionManager::createPermissionsLink(this);
+    layout->addWidget(m_permissionsLink);
+    connect(m_permissionsLink, &QPushButton::clicked, this, [this] {
+        const int index = selectedCatalogIndex();
+        if (index >= 0 && index < m_catalog.size())
+            ExtensionManager::showPermissionsDialog(this, m_catalog.at(index).name, m_catalog.at(index).permissions);
+    });
     layout->addWidget(m_status);
     layout->addLayout(actions);
 
@@ -179,6 +186,7 @@ void ExtensionStoreDialog::updateSelection()
     const int index = selectedCatalogIndex();
     if (index < 0 || index >= m_catalog.size()) {
         m_details->clear();
+        m_permissionsLink->hide();
         m_install->setEnabled(false);
         return;
     }
@@ -199,13 +207,10 @@ void ExtensionStoreDialog::updateSelection()
     m_install->setToolTip(tooOld ? tr("Needs Native Studio %1 or newer; this is %2. Update Native Studio first.")
                                        .arg(entry.minHostVersion, ExtensionManager::hostVersion())
                           : staged ? tr("Already installed or updated: restart Native Studio to finish.") : QString{});
-    m_details->setText(tr("%1%2\nPermissions:%3")
+    m_details->setText(tr("%1%2")
         .arg(entry.description,
-             entry.author.isEmpty() ? QString{} : tr(" — %1").arg(entry.author),
-             entry.permissions.isEmpty()
-                 ? tr(" None")
-                 : QStringLiteral("\n  • ") + ExtensionManager::describePermissions(entry.permissions)
-                                                   .join(QStringLiteral("\n  • "))));
+             entry.author.isEmpty() ? QString{} : tr(" \u2014 %1").arg(entry.author)));
+    m_permissionsLink->show();
 }
 
 void ExtensionStoreDialog::setStatus(const QString &message, bool error)

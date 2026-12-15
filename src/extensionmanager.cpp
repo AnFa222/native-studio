@@ -9,6 +9,8 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDebug>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QDockWidget>
 #include <QFile>
@@ -27,6 +29,7 @@
 #include <QSettings>
 #include <QSet>
 #include <QPointer>
+#include <QPushButton>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QTimer>
@@ -169,7 +172,6 @@ ExtensionManager::ExtensionManager(MainWindow *window, QMenu *extensionsMenu, QO
     m_hostApi.read_project_file = &ExtensionManager::hostReadProjectFile;
     m_hostApi.set_editor_decorations = &ExtensionManager::hostSetEditorDecorations;
     m_hostApi.add_menu_action = &ExtensionManager::hostAddMenuAction;
-    m_hostApi.add_toolbar_action = &ExtensionManager::hostAddToolbarAction;
     m_hostApi.set_status_item = &ExtensionManager::hostSetStatusItem;
     m_hostApi.write_project_file = &ExtensionManager::hostWriteProjectFile;
     m_hostApi.register_provider = &ExtensionManager::hostRegisterProvider;
@@ -1600,7 +1602,7 @@ QString ExtensionManager::describePermission(const QString &permission)
     static const QHash<QString, QString> meaning{
         {QStringLiteral("ui.commands"), QObject::tr("Add commands to the Command Palette and menus")},
         {QStringLiteral("ui.views"), QObject::tr("Show its own panels and tabs")},
-        {QStringLiteral("ui.menus"), QObject::tr("Add items to menus and the tool bar")},
+        {QStringLiteral("ui.menus"), QObject::tr("Add items to menus")},
         {QStringLiteral("ui.statusbar"), QObject::tr("Show items in the status bar")},
         {QStringLiteral("ui.filedecorations"), QObject::tr("Mark files in the Explorer (modified, new, ...)")},
         {QStringLiteral("editor.read"), QObject::tr("Read the open document, cursor and symbols")},
@@ -1618,6 +1620,39 @@ QString ExtensionManager::describePermission(const QString &permission)
     };
     const QString key = permission.trimmed().toLower();
     return meaning.value(key, permission.trimmed());
+}
+
+QPushButton *ExtensionManager::createPermissionsLink(QWidget *parent)
+{
+    auto *link = new QPushButton(QObject::tr("View permissions"), parent);
+    link->setObjectName(QStringLiteral("viewExtensionPermissions"));
+    link->setFlat(true);
+    link->setCursor(Qt::PointingHandCursor);
+    link->setStyleSheet(QStringLiteral("QPushButton { border: none; background: transparent; padding: 0; text-align: left; "
+                                       "color: #4DA3FF; text-decoration: underline; } "
+                                       "QPushButton:hover { color: #7FBEFF; } QPushButton:disabled { color: gray; }"));
+    link->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    return link;
+}
+
+void ExtensionManager::showPermissionsDialog(QWidget *parent, const QString &extensionName, const QStringList &permissions)
+{
+    QDialog dialog(parent);
+    dialog.setObjectName(QStringLiteral("extensionPermissionsDialog"));
+    dialog.setWindowTitle(QObject::tr("Permissions - %1").arg(extensionName));
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *label = new QLabel(permissions.isEmpty()
+        ? QObject::tr("%1 declares no host permissions.").arg(extensionName)
+        : QObject::tr("%1 can:\n\n  \u2022 %2").arg(extensionName, describePermissions(permissions).join(QStringLiteral("\n  \u2022 "))), &dialog);
+    label->setObjectName(QStringLiteral("extensionPermissionsText"));
+    label->setWordWrap(true);
+    label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(label);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    dialog.setMinimumWidth(460);
+    dialog.exec();
 }
 
 QStringList ExtensionManager::describePermissions(const QStringList &permissions)
@@ -1734,28 +1769,6 @@ int32_t ExtensionManager::hostAddMenuAction(void *hostContext, NsExtensionHandle
     const QString command = fromView(commandId).trimmed();
     if (menuTitle.isEmpty() || actionTitle.isEmpty() || !manager->findCommand(owner, command)) return 0;
     QObject *action = manager->m_window->addExtensionMenuAction(menuTitle, actionTitle, [manager, command] {
-        manager->runCommand(command);
-    });
-    if (!action) return 0;
-    auto contribution = std::make_unique<Contribution>();
-    contribution->owner = owner;
-    contribution->object = action;
-    manager->m_contributions.push_back(std::move(contribution));
-    return 1;
-}
-
-int32_t ExtensionManager::hostAddToolbarAction(void *hostContext, NsExtensionHandle extension, NsStringView title,
-                                               NsStringView tooltip, NsStringView commandId)
-{
-    auto *contextOwner = static_cast<LoadedExtension *>(hostContext);
-    auto *manager = contextOwner ? contextOwner->manager : nullptr;
-    auto *owner = static_cast<LoadedExtension *>(extension);
-    if (!manager || !manager->m_window || manager->m_shuttingDown || owner != contextOwner
-        || !manager->hasPermission(owner, QStringLiteral("ui.menus"))) return 0;
-    const QString actionTitle = fromView(title).trimmed();
-    const QString command = fromView(commandId).trimmed();
-    if (actionTitle.isEmpty() || !manager->findCommand(owner, command)) return 0;
-    QObject *action = manager->m_window->addExtensionToolbarAction(actionTitle, fromView(tooltip), [manager, command] {
         manager->runCommand(command);
     });
     if (!action) return 0;
