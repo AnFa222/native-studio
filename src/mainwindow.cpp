@@ -3,6 +3,9 @@
 #include "quickfixes.h"
 #include "symbolranges.h"
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QSaveFile>
+#include <QStandardPaths>
 #include <QJsonObject>
 #include "updatechecker.h"
 
@@ -928,13 +931,59 @@ bool MainWindow::replaceExtensionDocument(const QString &text)
 {
     auto *editor = currentEditor();
     if (!editor) return false;
-    QTextCursor cursor = editor->textCursor();
-    cursor.beginEditBlock();
-    cursor.select(QTextCursor::Document);
-    cursor.insertText(text);
-    cursor.endEditBlock();
-    editor->setTextCursor(cursor);
-    editor->setFocus();
+    // Replace only what differs, line by line, through a separate cursor: the editor's own cursor and
+    // scroll position stay where they were (formatting on save must not jump to the end of the file).
+    const QString incoming = QString(text).replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    const QString current = editor->toPlainText();
+    if (current == incoming) return true;
+    const QStringList oldLines = current.split(QLatin1Char('\n'));
+    const QStringList newLines = incoming.split(QLatin1Char('\n'));
+    QTextDocument *document = editor->document();
+    const int savedLine = editor->textCursor().blockNumber();
+    const int savedColumn = editor->textCursor().positionInBlock();
+    const int savedPosition = editor->textCursor().position();
+    int spanStart = 0;
+    int spanEnd = 0;
+    QTextCursor edit(document);
+    edit.beginEditBlock();
+    if (oldLines.size() == newLines.size()) {
+        for (int line = static_cast<int>(oldLines.size()) - 1; line >= 0; --line) {      // bottom-up keeps positions valid
+            const QString &before = oldLines.at(line);
+            const QString &after = newLines.at(line);
+            if (before == after) continue;
+            int prefix = 0;
+            const int limit = static_cast<int>(qMin(before.size(), after.size()));
+            while (prefix < limit && before.at(prefix) == after.at(prefix)) ++prefix;
+            int suffix = 0;
+            while (suffix < limit - prefix && before.at(before.size() - 1 - suffix) == after.at(after.size() - 1 - suffix)) ++suffix;
+            const int start = document->findBlockByNumber(line).position() + prefix;
+            edit.setPosition(start);
+            edit.setPosition(start + static_cast<int>(before.size()) - prefix - suffix, QTextCursor::KeepAnchor);
+            edit.insertText(after.mid(prefix, static_cast<int>(after.size()) - prefix - suffix));
+        }
+    } else {
+        // Line count changed: replace the span that differs (starting at a line start) and, if the cursor
+        // was inside it, put the cursor back on the same line and column.
+        int prefix = 0;
+        const int limit = static_cast<int>(qMin(current.size(), incoming.size()));
+        while (prefix < limit && current.at(prefix) == incoming.at(prefix)) ++prefix;
+        while (prefix > 0 && current.at(prefix - 1) != QLatin1Char('\n')) --prefix;
+        int suffix = 0;
+        while (suffix < limit - prefix
+               && current.at(current.size() - 1 - suffix) == incoming.at(incoming.size() - 1 - suffix)) ++suffix;
+        spanStart = prefix;
+        spanEnd = static_cast<int>(current.size()) - suffix;
+        edit.setPosition(prefix);
+        edit.setPosition(spanEnd, QTextCursor::KeepAnchor);
+        edit.insertText(incoming.mid(prefix, static_cast<int>(incoming.size()) - prefix - suffix));
+    }
+    edit.endEditBlock();
+    if (oldLines.size() != newLines.size() && savedPosition > spanStart && savedPosition < spanEnd) {
+        const QTextBlock block = document->findBlockByNumber(qMin(savedLine, document->blockCount() - 1));
+        QTextCursor restored(block);
+        restored.setPosition(block.position() + qMin(savedColumn, block.length() - 1));
+        editor->setTextCursor(restored);
+    }
     return true;
 }
 
@@ -1698,6 +1747,7 @@ void MainWindow::configureEditorGroup(QTabWidget *tabs)
             [this, tabs] { m_activeTabs = tabs; chooseProject(); });
     }
     connect(tabs, &QTabWidget::currentChanged, this, [this, tabs] {
+        scheduleSessionSave();
         if (tabs->currentIndex() >= 0) m_activeTabs = tabs;
         updateRunAction();
         updateProblems(currentEditor());
@@ -2616,33 +2666,87 @@ void MainWindow::saveSession()
             documents.push_back(document);
         }
     }
-    QSettings settings;
-    settings.setValue(QStringLiteral("session/project"), m_projectDirectory);
-    settings.setValue(QStringLiteral("session/documents"), documents);
-    settings.setValue(QStringLiteral("session/activeGroup"), m_activeTabs == m_secondaryTabs ? 1 : 0);
-    settings.setValue(QStringLiteral("session/primaryIndex"), m_tabs->currentIndex());
-    settings.setValue(QStringLiteral("session/secondaryIndex"),
-                      m_secondaryTabs ? m_secondaryTabs->currentIndex() : -1);
-    settings.setValue(QStringLiteral("session/editorSplitter"), m_editorSplitter->saveState());
+    // The session lives in its own file: the registry copy silently stopped updating on some machines.
+    QJsonObject root;
+    root.insert(QStringLiteral("project"), m_projectDirectory);
+    root.insert(QStringLiteral("documents"), QJsonArray::fromVariantList(documents));
+    root.insert(QStringLiteral("activeGroup"), m_activeTabs == m_secondaryTabs ? 1 : 0);
+    root.insert(QStringLiteral("primaryIndex"), m_tabs->currentIndex());
+    root.insert(QStringLiteral("secondaryIndex"), m_secondaryTabs ? m_secondaryTabs->currentIndex() : -1);
+    root.insert(QStringLiteral("editorSplitter"), QString::fromLatin1(m_editorSplitter->saveState().toBase64()));
+    const QString path = sessionFilePath();
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile file(path);
+    if (file.open(QIODevice::WriteOnly)) {
+        file.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+        file.commit();
+    }
+}
+
+QString MainWindow::sessionFilePath()
+{
+    // QSettings' own location, so redirected settings (tests) redirect the session too.
+    const QSettings settings;
+    const QString configured = settings.fileName();
+    if (settings.format() == QSettings::IniFormat)
+        return QFileInfo(configured).absolutePath() + QStringLiteral("/session-")
+               + QCoreApplication::applicationName() + QStringLiteral(".json");
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/session.json");
+}
+
+void MainWindow::scheduleSessionSave()
+{
+    if (m_sessionAutosave && m_sessionSaveTimer) m_sessionSaveTimer->start();
+}
+
+void MainWindow::startSessionAutosave()
+{
+    if (m_sessionAutosave) return;
+    m_sessionAutosave = true;
+    m_sessionSaveTimer = new QTimer(this);
+    m_sessionSaveTimer->setSingleShot(true);
+    m_sessionSaveTimer->setInterval(1500);
+    connect(m_sessionSaveTimer, &QTimer::timeout, this, [this] { saveSession(); });
+    auto *periodic = new QTimer(this);       // also catches edits to unsaved documents
+    periodic->setInterval(20000);
+    connect(periodic, &QTimer::timeout, this, [this] { saveSession(); });
+    periodic->start();
 }
 
 void MainWindow::restoreSession()
 {
     QSettings settings;
-    const QString project = settings.value(QStringLiteral("session/project")).toString();
+    QString project = settings.value(QStringLiteral("session/project")).toString();
+    QVariantList documents = settings.value(QStringLiteral("session/documents")).toList();
+    int primaryIndex = settings.value(QStringLiteral("session/primaryIndex"), 0).toInt();
+    int secondaryIndex = settings.value(QStringLiteral("session/secondaryIndex"), 0).toInt();
+    int activeGroup = settings.value(QStringLiteral("session/activeGroup"), 0).toInt();
+    QByteArray splitterState = settings.value(QStringLiteral("session/editorSplitter")).toByteArray();
+    QFile sessionFile(sessionFilePath());
+    if (sessionFile.open(QIODevice::ReadOnly)) {           // the file wins over the older registry copy
+        const QJsonObject root = QJsonDocument::fromJson(sessionFile.readAll()).object();
+        if (root.contains(QStringLiteral("documents"))) {
+            project = root.value(QStringLiteral("project")).toString();
+            documents = root.value(QStringLiteral("documents")).toArray().toVariantList();
+            primaryIndex = root.value(QStringLiteral("primaryIndex")).toInt();
+            secondaryIndex = root.value(QStringLiteral("secondaryIndex")).toInt();
+            activeGroup = root.value(QStringLiteral("activeGroup")).toInt();
+            splitterState = QByteArray::fromBase64(root.value(QStringLiteral("editorSplitter")).toString().toLatin1());
+        }
+    }
     if (QFileInfo(project).isDir()) openProject(project);
-    m_pendingSessionDocuments = settings.value(QStringLiteral("session/documents")).toList();
-    if (m_pendingSessionDocuments.isEmpty()) return;
+    m_pendingSessionDocuments = documents;
+    if (m_pendingSessionDocuments.isEmpty()) { startSessionAutosave(); return; }
     while (m_tabs->count() > 0) {
         QWidget *widget = m_tabs->widget(0);
         m_tabs->removeTab(0);
         widget->deleteLater();
     }
     m_sessionDocumentIndex = 0;
-    m_sessionPrimaryIndex = settings.value(QStringLiteral("session/primaryIndex"), 0).toInt();
-    m_sessionSecondaryIndex = settings.value(QStringLiteral("session/secondaryIndex"), 0).toInt();
-    m_sessionActiveGroup = settings.value(QStringLiteral("session/activeGroup"), 0).toInt();
-    m_sessionSplitterState = settings.value(QStringLiteral("session/editorSplitter")).toByteArray();
+    m_sessionPrimaryIndex = primaryIndex;
+    m_sessionSecondaryIndex = secondaryIndex;
+    m_sessionActiveGroup = activeGroup;
+    m_sessionSplitterState = splitterState;
     restoreNextSessionDocument();
 }
 
@@ -2654,6 +2758,7 @@ void MainWindow::restoreNextSessionDocument()
         m_activeTabs = m_sessionActiveGroup == 1 && m_secondaryTabs ? m_secondaryTabs : m_tabs;
         m_editorSplitter->restoreState(m_sessionSplitterState);
         m_pendingSessionDocuments.clear();
+        startSessionAutosave();
         return;
     }
 

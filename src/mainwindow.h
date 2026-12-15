@@ -56,6 +56,8 @@ public:
     void startDeferredServices();
     void loadServicesNow();
     void restoreSessionDeferred();
+    [[nodiscard]] static QString sessionFilePath();       // where the open tabs are remembered
+    [[nodiscard]] bool sessionAutosaveActive() const { return m_sessionAutosave; }
     bool restoreWindowLayout();
     void showExtensionMessage(const QString &message, int timeoutMs = 3000);
     bool insertExtensionText(const QString &text);
@@ -254,6 +256,10 @@ private:
     bool m_languageLoadingDone = false;
     bool m_extensionLoadingDone = false;
     QVariantList m_pendingSessionDocuments;
+    QTimer *m_sessionSaveTimer = nullptr;
+    bool m_sessionAutosave = false;      // only after the saved session has been restored
+    void scheduleSessionSave();
+    void startSessionAutosave();
     int m_sessionDocumentIndex = 0;
     int m_sessionPrimaryIndex = 0;
     int m_sessionSecondaryIndex = -1;

@@ -195,6 +195,8 @@ private slots:
     void settingsDialogExposesNewFeatures();
     void editorAreaViewReopensInEditorArea();
     void dependencyMatchingIsCallAndImportAware();
+    void formattingOnSaveKeepsCursorAndScroll();
+    void sessionIsSavedAsFileAndWhileWorking();
     void lineDiffMarksAddedModifiedDeleted();
     void blameParsingAndRelativeTime();
     void editorShowsGitMarkersAndBlame();
@@ -1296,6 +1298,7 @@ void EditorTests::nativeWorkspaceFeaturesAreLazyAndAvailable()
 {
     ApplicationSettingsGuard applicationSettings;
     QSettings().remove(QStringLiteral("session/documents"));
+    QFile::remove(MainWindow::sessionFilePath());
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     const QString path = directory.filePath(QStringLiteral("symbols.py"));
@@ -1442,7 +1445,10 @@ void EditorTests::nativeWorkspaceFeaturesAreLazyAndAvailable()
     QVERIFY(editor != nullptr);
     editor->appendPlainText(QStringLiteral("# unsaved session text"));
     QVERIFY(window.close());
-    const QVariantList session = QSettings().value(QStringLiteral("session/documents")).toList();
+    QFile sessionFile(MainWindow::sessionFilePath());
+    QVERIFY(sessionFile.open(QIODevice::ReadOnly));
+    const QVariantList session = QJsonDocument::fromJson(sessionFile.readAll()).object()
+        .value(QStringLiteral("documents")).toArray().toVariantList();
     QVERIFY(!session.isEmpty());
     QVERIFY(std::any_of(session.cbegin(), session.cend(), [](const QVariant &entry) {
         return entry.toMap().value(QStringLiteral("text")).toString()
@@ -3258,6 +3264,88 @@ void EditorTests::editorShowsGitMarkersAndBlame()
     QVERIFY(editor.loadFromFile(other.fileName()));
     QTest::qWait(600);
     QVERIFY(editor.gitDiff().states.isEmpty());
+}
+
+void EditorTests::formattingOnSaveKeepsCursorAndScroll()
+{
+    ApplicationSettingsGuard applicationSettings;
+    MainWindow window;
+    window.show();
+    auto *editor = activeEditorOf(window);
+    QVERIFY(editor != nullptr);
+    QString text;
+    for (int line = 0; line < 120; ++line) text += QStringLiteral("line %1   \n").arg(line);   // trailing spaces to tidy
+    editor->setPlainText(text);
+    QTextCursor cursor(editor->document()->findBlockByNumber(40));
+    cursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, 3);
+    editor->setTextCursor(cursor);
+    editor->ensureCursorVisible();
+    const int scroll = editor->verticalScrollBar()->value();
+    QString tidy;
+    for (int line = 0; line < 120; ++line) tidy += QStringLiteral("line %1\n").arg(line);
+    QVERIFY(window.replaceExtensionDocument(tidy));
+    QCOMPARE(editor->toPlainText(), tidy);
+    QCOMPARE(editor->textCursor().blockNumber(), 40);
+    QCOMPARE(editor->textCursor().positionInBlock(), 3);
+    QCOMPARE(editor->verticalScrollBar()->value(), scroll);
+    editor->document()->undo();                                   // one undo step restores the original
+    QCOMPARE(editor->toPlainText(), text);
+    // A change in the number of lines (e.g. blank lines added or trimmed) keeps the cursor on its line.
+    const QString shorter = tidy.left(tidy.indexOf(QStringLiteral("line 5\n"))) + tidy.mid(tidy.indexOf(QStringLiteral("line 6\n")));
+    QVERIFY(window.replaceExtensionDocument(shorter));
+    QCOMPARE(editor->toPlainText(), shorter);
+    QCOMPARE(editor->textCursor().blockNumber(), 40);
+    QVERIFY(window.replaceExtensionDocument(text));
+    // Appending a final newline (what Code Tidy does to "after") must not touch the existing text.
+    editor->setPlainText(QStringLiteral("after"));
+    QVERIFY(window.replaceExtensionDocument(QStringLiteral("after\n")));
+    QCOMPARE(editor->toPlainText(), QStringLiteral("after\n"));
+    QVERIFY(window.replaceExtensionDocument(QStringLiteral("a\nafter\n")));
+    QCOMPARE(editor->toPlainText(), QStringLiteral("a\nafter\n"));
+    editor->setPlainText(text);
+    // Identical text is a no-op.
+    QVERIFY(window.replaceExtensionDocument(text));
+    QCOMPARE(editor->toPlainText(), text);
+}
+
+void EditorTests::sessionIsSavedAsFileAndWhileWorking()
+{
+    ApplicationSettingsGuard applicationSettings;
+    QTemporaryDir project;
+    for (const char *name : {"a.py", "b.py"}) {
+        QFile file(project.filePath(QString::fromLatin1(name)));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("x = 1\n");
+    }
+    QFile::remove(MainWindow::sessionFilePath());
+    {
+        MainWindow window;
+        window.show();
+        window.restoreSessionDeferred();                     // starts autosave (nothing saved to restore yet)
+        QTRY_VERIFY_WITH_TIMEOUT(window.sessionAutosaveActive(), 2000);
+        window.openProject(project.path());
+        window.openFile(project.filePath(QStringLiteral("a.py")));
+        window.openFile(project.filePath(QStringLiteral("b.py")));
+        // No close: the session must already be on disk shortly after the tabs changed.
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(MainWindow::sessionFilePath()), 6000);
+        QFile file(MainWindow::sessionFilePath());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray json = file.readAll();
+        QTRY_VERIFY_WITH_TIMEOUT(json.contains("b.py") || [&] {
+            QFile again(MainWindow::sessionFilePath());
+            return again.open(QIODevice::ReadOnly) && again.readAll().contains("b.py");
+        }(), 6000);
+    }
+    MainWindow restored;
+    restored.restoreSessionDeferred();
+    bool foundB = false;
+    QTRY_VERIFY_WITH_TIMEOUT(([&] {
+        for (int index = 0; index < restored.editorTabs()->count(); ++index) {
+            auto *editor = qobject_cast<CodeEditor *>(restored.editorTabs()->widget(index));
+            if (editor && editor->filePath().endsWith(QStringLiteral("b.py"))) foundB = true;
+        }
+        return foundB;
+    })(), 4000);
 }
 
 void EditorTests::editorAreaViewReopensInEditorArea()
