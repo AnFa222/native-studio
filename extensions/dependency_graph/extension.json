@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "dev.nativestudio.dependency_graph",
   "name": "Dependency Graph",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "abiVersion": 1,
   "description": "Select a function, method or class and see what it uses and what depends on it, across the whole project. Built from the symbols reported by the language plugins.",
   "author": "Native Studio",

@@ -191,6 +191,7 @@ private slots:
     void updateCheckerComparesVersions();
     void settingsBackupRoundTrips();
     void settingsDialogExposesNewFeatures();
+    void editorAreaViewReopensInEditorArea();
     void symbolRangesFindBodies();
     void dependencyAnalyzerLinksSymbols();
     void hostExposesSymbolsAndProjectFiles();
@@ -3020,6 +3021,45 @@ CodeEditor *activeEditorOf(MainWindow &window)
 }
 }
 
+void EditorTests::editorAreaViewReopensInEditorArea()
+{
+    ApplicationSettingsGuard applicationSettings;
+    QTemporaryDir userExtensions;
+    QVERIFY(userExtensions.isValid());
+    EnvironmentGuard extensionDirectory(
+        QByteArrayLiteral("NATIVE_STUDIO_USER_EXTENSION_DIR"), userExtensions.path().toUtf8());
+    MainWindow window;
+    window.loadServicesNow();
+    QString storeDirectory = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("extensions/store"));
+    if (!QDir(storeDirectory).exists())
+        storeDirectory = QDir(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral(".."))).filePath(QStringLiteral("extensions/store"));
+    QString importError;
+    bool restartRequired = false;
+    QVERIFY2(window.extensionManager()->importExtension(
+        QDir(storeDirectory).filePath(QStringLiteral("native_dependency_graph.json")), &importError, &restartRequired),
+        qPrintable(importError));
+    QVERIFY(!restartRequired);
+
+    const int before = window.editorTabs()->count();
+    QVERIFY(window.showExtensionView(QStringLiteral("dependency.graph")));
+    auto *dock = window.findChild<QDockWidget *>(QStringLiteral("dependencyGraphDock"));
+    QVERIFY(dock != nullptr);
+    QCOMPARE(window.editorTabs()->count(), before + 1);          // opens in the editor area
+    QVERIFY(dock->isHidden());
+    // Close the tab, open it again: it must come back as an editor tab, not as a side/bottom dock.
+    emit window.editorTabs()->tabCloseRequested(window.editorTabs()->currentIndex());
+    QCOMPARE(window.editorTabs()->count(), before);
+    QVERIFY(dock->isHidden());
+    QVERIFY(window.showExtensionView(QStringLiteral("dependency.graph")));
+    QCOMPARE(window.editorTabs()->count(), before + 1);
+    QVERIFY(dock->isHidden());
+    // Already open: shown again just selects that tab.
+    window.editorTabs()->setCurrentIndex(0);
+    QVERIFY(window.showExtensionView(QStringLiteral("dependency.graph")));
+    QCOMPARE(window.editorTabs()->count(), before + 1);
+    QCOMPARE(window.editorTabs()->currentIndex(), before);
+}
+
 void EditorTests::symbolRangesFindBodies()
 {
     const auto symbol = [](const char *name, int line, int column = 0) {
@@ -3391,8 +3431,9 @@ void EditorTests::dependencyGraphExtensionShowsGraph()
     extensionSettings.insert(QStringLiteral("unsafe_max_depth"), QStringLiteral("12"));
     captured.command.callback(captured.command.user_data, nullptr);
     QCOMPARE(depthBox->count(), 12);
-    QVERIFY(depthBox->itemText(11).contains(QStringLiteral("unsafe")));
-    QVERIFY(!depthBox->itemText(5).contains(QStringLiteral("unsafe")));
+    QCOMPARE(depthBox->itemText(11), QString::fromUtf8("\xE2\x9A\xA0 Depth 12"));        // warning symbol, no extra text
+    QVERIFY(depthBox->view()->minimumWidth() >= depthBox->fontMetrics().horizontalAdvance(depthBox->itemText(11)));
+    QCOMPARE(depthBox->itemText(5), QStringLiteral("Depth 6"));
     QVERIFY2(status->text().contains(QStringLiteral("unsafe limits on")), qPrintable(status->text()));
     depthBox->setCurrentIndex(9);
     QVERIFY2(status->text().contains(QStringLiteral("showing 3 nodes")), qPrintable(status->text()));
@@ -3404,6 +3445,19 @@ void EditorTests::dependencyGraphExtensionShowsGraph()
     QCOMPARE(depthBox->count(), 6);
     QVERIFY(depthBox->currentData().toInt() <= 6);
     depthBox->setCurrentIndex(1);
+
+    // A big graph is fitted far below the usual minimum zoom; zooming must still work from there.
+    view->resetTransform();
+    view->scale(0.01, 0.01);
+    const double tiny = view->transform().m11();
+    created->findChild<QPushButton *>(QStringLiteral("dependencyGraphZoomIn"))->click();
+    QVERIFY2(view->transform().m11() > tiny * 1.2, "zoom in must work below the old 0.03 floor");
+    QWheelEvent tinyWheel(QPointF(view->viewport()->rect().center()), QPointF(), QPoint(), QPoint(0, 120),
+                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    const double beforeTinyWheel = view->transform().m11();
+    QApplication::sendEvent(view->viewport(), &tinyWheel);
+    QVERIFY(view->transform().m11() > beforeTinyWheel);
+    created->findChild<QPushButton *>(QStringLiteral("dependencyGraphFit"))->click();
 
     // Direction and depth controls redraw: cube uses square (1 link) and is used by total (1 link).
     auto *direction = created->findChild<QComboBox *>(QStringLiteral("dependencyGraphDirection"));

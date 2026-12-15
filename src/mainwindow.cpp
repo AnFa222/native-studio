@@ -977,8 +977,15 @@ bool MainWindow::showExtensionView(const QString &viewId)
                 return true;
             }
         }
+        // A view that opens in the editor area by default goes back there when it is opened again
+        // after its tab was closed (it is hidden then); a dock the user placed on purpose stays put.
+        ExtensionViewInfo existing;
+        const bool editorDefault = m_extensionManager->viewInfo(viewId, &existing)
+            && existing.defaultLocation == NS_VIEW_LOCATION_EDITOR;
+        const bool wasHidden = dock->isHidden();
         dock->show();
         dock->raise();
+        if (editorDefault && wasHidden) moveDockToEditor(dock);
         return true;
     }
     ExtensionViewInfo info;

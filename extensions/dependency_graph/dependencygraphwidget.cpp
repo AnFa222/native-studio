@@ -24,6 +24,7 @@
 #include <QVBoxLayout>
 #include <QResizeEvent>
 #include <QScrollBar>
+#include <QAbstractItemView>
 #include <QSignalBlocker>
 #include <QTimer>
 #include <QWheelEvent>
@@ -188,6 +189,7 @@ public:
     using QGraphicsView::QGraphicsView;
     std::function<void()> onUserZoom;
     std::function<void()> onResized;
+    double minScale = 0.03;      // lowest zoom-out; lowered for graphs that fit below it
     std::function<void()> onBackgroundRightClick;
 
     [[nodiscard]] bool dragged() const { return m_dragged; }
@@ -195,7 +197,9 @@ public:
     void zoomBy(double factor, const QPoint &anchor)
     {
         const double next = transform().m11() * factor;
-        if (next < 0.03 || next > 8.0) return;
+        // Zooming in is only capped at the top and zooming out only at the bottom: a big graph is
+        // fitted far below the usual minimum, and it must still be possible to zoom in from there.
+        if (factor > 1.0 ? next > 8.0 : next < minScale) return;
         const QPointF before = mapToScene(anchor);
         scale(factor, factor);
         const QPointF after = mapToScene(anchor);
@@ -597,6 +601,8 @@ void DependencyGraphWidget::fitGraph()
                                            content.width() * 2, content.height() * 2));
     m_view->resetTransform();
     m_view->fitInView(content, Qt::KeepAspectRatio);
+    // Allow zooming out a bit further than the fitted view, however small that is.
+    static_cast<GraphView *>(m_view)->minScale = qMin(0.03, m_view->transform().m11() * 0.5);
     // Small graphs are not blown up past 1.5x.
     if (m_view->transform().m11() > 1.5) {
         m_view->resetTransform();
@@ -668,6 +674,11 @@ void DependencyGraphWidget::applyLimits()
     const QSignalBlocker blocker(m_depth);
     m_depth->clear();
     for (int depth = 1; depth <= m_maxDepth; ++depth)
-        m_depth->addItem(depth > 6 ? tr("Depth %1  ⚠ unsafe").arg(depth) : tr("Depth %1").arg(depth), depth);
+        m_depth->addItem(depth > 6 ? tr("⚠ Depth %1").arg(depth) : tr("Depth %1").arg(depth), depth);
     m_depth->setCurrentIndex(qMin(current, m_maxDepth) - 1);
+    // Let the pop-up list be as wide as its longest entry instead of eliding it to the box width.
+    int widest = 0;
+    for (int i = 0; i < m_depth->count(); ++i) widest = qMax(widest, m_depth->fontMetrics().horizontalAdvance(m_depth->itemText(i)));
+    m_depth->view()->setMinimumWidth(widest + 48);
+    m_depth->setMinimumContentsLength(9);
 }
