@@ -1,6 +1,7 @@
 #include "dependencyanalyzer.h"
 
 #include <QDir>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -56,9 +57,35 @@ QString blank(const QString &text, bool hashComments)
     return out;
 }
 
+
+// Names mentioned on import/include/use lines (lower-cased words), taken from the raw text because
+// the blanked copy has lost the string contents that hold module paths.
+QSet<QString> importedNames(const QString &text)
+{
+    QSet<QString> names;
+    static const QRegularExpression word(QStringLiteral(R"([A-Za-z_][A-Za-z0-9_]*)"));
+    static const QRegularExpression starts(QStringLiteral(
+        R"(^\s*(?:#\s*include|#\s*import|import|from|using|use|require|extern\s+crate|mod|export\b.*\bfrom|(?:const|let|var)\b.*=\s*require))"));
+    bool inGoBlock = false;
+    for (const QString &line : text.split(QLatin1Char('\n'))) {
+        bool take = false;
+        const QString trimmed = line.trimmed();
+        if (inGoBlock) {
+            if (trimmed.startsWith(QLatin1Char(')'))) inGoBlock = false;
+            else take = true;
+        } else if (trimmed.startsWith(QLatin1String("import (")) || trimmed == QLatin1String("import(")) {
+            inGoBlock = true;
+        } else if (starts.match(line).hasMatch()) {
+            take = true;
+        }
+        if (!take) continue;
+        for (auto it = word.globalMatch(line); it.hasNext();) names.insert(it.next().captured().toLower());
+    }
+    return names;
+}
 }
 
-Index build(const QList<SourceFile> &files)
+Index build(const QList<SourceFile> &files, const Options &options)
 {
     Index index;
     index.fileCount = static_cast<int>(files.size());
@@ -107,6 +134,37 @@ Index build(const QList<SourceFile> &files)
     };
     for (const Symbol &symbol : std::as_const(index.symbols)) byName[matchKey(symbol.name)].push_back(symbol.id);
 
+    // Files a file may use: itself, what it imports/includes (by file name), same-folder Go files.
+    QList<QSet<QString>> importTokens;
+    QList<QString> stems;
+    QList<QString> folders;
+    for (const SourceFile &file : files) {
+        const QFileInfo info(file.path);
+        stems.push_back(info.completeBaseName().toLower());
+        folders.push_back(QDir::cleanPath(info.absolutePath()).toLower());
+        importTokens.push_back(importedNames(file.text));
+    }
+    QHash<QString, int> fileOfPath;       // normalised path -> index in `files`
+    for (int f = 0; f < files.size(); ++f)
+        fileOfPath.insert(QDir::cleanPath(files.at(f).path).toLower(), f);
+    const auto fileIndex = [&fileOfPath](const QString &path) {
+        return fileOfPath.value(QDir::cleanPath(path).toLower(), -1);
+    };
+    const auto mayUse = [&](int fromFile, int toFile) {
+        if (!options.importedOnly || fromFile == toFile || fromFile < 0 || toFile < 0) return true;
+        if (importTokens.at(fromFile).contains(stems.at(toFile))) return true;
+        const QString from = files.at(fromFile).path.toLower();
+        return from.endsWith(QLatin1String(".go")) && files.at(toFile).path.toLower().endsWith(QLatin1String(".go"))
+            && folders.at(fromFile) == folders.at(toFile);
+    };
+    const auto isMember = [](const Symbol &symbol) {
+        return symbol.kind == QLatin1String("method") || symbol.name.contains(QLatin1String("::"))
+            || symbol.name.contains(QLatin1Char('.')) || symbol.depth > 0;
+    };
+    const auto isCallable = [](const Symbol &symbol) {
+        return symbol.kind == QLatin1String("function") || symbol.kind == QLatin1String("method");
+    };
+
     static const QRegularExpression identifier(QStringLiteral(R"([A-Za-z_][A-Za-z0-9_]*)"));
     for (int f = 0; f < files.size(); ++f) {
         const QStringList &lines = fileLines.at(f);
@@ -120,7 +178,21 @@ Index build(const QList<SourceFile> &files)
                     const auto match = it.next();
                     const auto candidates = byName.constFind(match.captured());
                     if (candidates == byName.constEnd()) continue;
-                    // The declaration line names the symbol itself; skip the symbol's own name there.
+                    // How the name is written: `obj.name`, `p->name`, `A::name` and `name(...)`.
+                    int before = static_cast<int>(match.capturedStart()) - 1;
+                    while (before >= 0 && text.at(before).isSpace()) --before;
+                    const bool qualified = before >= 0
+                        && (text.at(before) == QLatin1Char('.')
+                            || (before >= 1 && text.at(before) == QLatin1Char('>') && text.at(before - 1) == QLatin1Char('-'))
+                            || (before >= 1 && text.at(before) == QLatin1Char(':') && text.at(before - 1) == QLatin1Char(':')));
+                    int after = static_cast<int>(match.capturedEnd());
+                    while (after < text.size() && text.at(after).isSpace()) ++after;
+                    // `name(` or a template call `name<T>(`.
+                    bool isCall = after < text.size() && text.at(after) == QLatin1Char('(');
+                    if (!isCall && after < text.size() && text.at(after) == QLatin1Char('<')) {
+                        const int close = static_cast<int>(text.indexOf(QLatin1Char('>'), after));
+                        isCall = close > 0 && close + 1 < text.size() && text.at(close + 1) == QLatin1Char('(');
+                    }
                     QList<int> usable;
                     for (const int target : *candidates) {
                         if (target == id) continue;
@@ -128,9 +200,18 @@ Index build(const QList<SourceFile> &files)
                         // A class does not "use" the members declared inside it (plugins do not always
                         // report nesting, so this is decided by line ranges).
                         if (other.file == symbol.file && other.line > symbol.line && other.endLine <= symbol.endLine) continue;
+                        if (options.callsOnly && isCallable(other) && !isCall) continue;
+                        if (!mayUse(f, fileIndex(other.file))) continue;
                         usable.push_back(target);
                     }
                     if (usable.isEmpty()) continue;
+                    // `x.name(` is a member call: prefer members when there are any.
+                    if (qualified) {
+                        QList<int> members;
+                        for (const int target : usable)
+                            if (isMember(index.symbols.at(target))) members.push_back(target);
+                        if (!members.isEmpty()) usable = members;
+                    }
                     // Prefer definitions in the same file; skip names too ambiguous to trust.
                     QList<int> sameFile;
                     for (const int target : usable)
@@ -155,8 +236,10 @@ Index build(const QList<SourceFile> &files)
 int symbolAt(const Index &index, const QString &file, int line)
 {
     int best = -1;
+    // The editor and the project scan can spell one file differently (separators, drive-letter case).
+    const QString wanted = QDir::cleanPath(file).toLower();
     for (const Symbol &symbol : index.symbols) {
-        if (symbol.file != file || line < symbol.line || line > symbol.endLine) continue;
+        if (line < symbol.line || line > symbol.endLine || QDir::cleanPath(symbol.file).toLower() != wanted) continue;
         // Innermost = the one that starts last (then the shortest).
         if (best < 0 || symbol.line > index.symbols.at(best).line
             || (symbol.line == index.symbols.at(best).line && symbol.endLine < index.symbols.at(best).endLine))

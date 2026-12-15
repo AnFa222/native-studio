@@ -37,7 +37,17 @@ struct Index
     int fileCount = 0;
 };
 
-[[nodiscard]] Index build(const QList<SourceFile> &files);
+struct Options
+{
+    // Calls to functions/methods must be written as calls ("name(") so a variable that happens to share
+    // a function's name is not a link. Class-like names count wherever they appear.
+    bool callsOnly = true;
+    // A symbol can only use symbols in its own file or in files it imports/includes (matched by file
+    // name), plus same-folder files for Go. Off = any file in the project can be linked.
+    bool importedOnly = true;
+};
+
+[[nodiscard]] Index build(const QList<SourceFile> &files, const Options &options = {});
 
 // Innermost function/method/class containing the line (1-based), or -1.
 [[nodiscard]] int symbolAt(const Index &index, const QString &file, int line);

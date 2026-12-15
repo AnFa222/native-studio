@@ -1,4 +1,5 @@
 #include "extensionmanager.h"
+#include "releasecatalog.h"
 
 #include "mainwindow.h"
 #include "projectexplorer.h"
@@ -182,6 +183,15 @@ void ExtensionManager::setDisabledExtensionIds(const QStringList &ids)
     QSettings().setValue(QStringLiteral("extensions/disabled"), ids);
 }
 
+QString ExtensionManager::hostVersion()
+{
+#ifdef NATIVE_STUDIO_VERSION
+    return QStringLiteral(NATIVE_STUDIO_VERSION);
+#else
+    return QStringLiteral("0");
+#endif
+}
+
 QString ExtensionManager::bundledExtensionDirectory()
 {
     return QDir(QCoreApplication::applicationDirPath())
@@ -245,6 +255,12 @@ bool ExtensionManager::readManifest(const QString &path, bool bundled,
             return false;
         }
     }
+    const QString minHostVersion = object.value(QStringLiteral("minHostVersion")).toString().trimmed();
+    if (!minHostVersion.isEmpty() && ReleaseCatalog::isNewerVersion(minHostVersion, hostVersion())) {
+        if (error) *error = QObject::tr("This extension needs Native Studio %1 or newer (this is %2).")
+            .arg(minHostVersion, hostVersion());
+        return false;
+    }
     const uint32_t abiVersion = static_cast<uint32_t>(
         object.value(QStringLiteral("abiVersion")).toInt());
     if (abiVersion != NS_EXTENSION_ABI_VERSION) {
@@ -293,6 +309,7 @@ bool ExtensionManager::readManifest(const QString &path, bool bundled,
         info->name = object.value(QStringLiteral("name")).toString(id).trimmed();
         info->version = object.value(QStringLiteral("version")).toString().trimmed();
         info->description = object.value(QStringLiteral("description")).toString().trimmed();
+        info->minHostVersion = minHostVersion;
         info->author = object.value(QStringLiteral("author")).toString().trimmed();
         const QJsonArray permissionValues = object.value(QStringLiteral("permissions")).toArray();
         for (const QJsonValue &permission : permissionValues) {

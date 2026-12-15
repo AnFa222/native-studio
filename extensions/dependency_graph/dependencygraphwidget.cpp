@@ -1,6 +1,8 @@
 #include "dependencygraphwidget.h"
 
+#include <algorithm>
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QFileDialog>
@@ -283,6 +285,7 @@ DependencyGraphWidget::DependencyGraphWidget(QWidget *parent)
     , m_status(new QLabel(this))
     , m_direction(new QComboBox(this))
     , m_depth(new QComboBox(this))
+    , m_importsOnly(new QCheckBox(tr("Imports only"), this))
     , m_back(new QPushButton(QStringLiteral("‹ Back"), this))
     , m_scene(new QGraphicsScene(this))
     , m_view(new GraphView(m_scene, this))
@@ -311,8 +314,8 @@ DependencyGraphWidget::DependencyGraphWidget(QWidget *parent)
     m_depth->setCurrentIndex(1);
     m_back->setObjectName(QStringLiteral("dependencyGraphBack"));
     m_back->setEnabled(false);
-    auto *refresh = new QPushButton(tr("Refresh"), this);
-    refresh->setObjectName(QStringLiteral("dependencyGraphRefresh"));
+    auto *refreshButton = new QPushButton(tr("Refresh"), this);
+    refreshButton->setObjectName(QStringLiteral("dependencyGraphRefresh"));
     auto *exportButton = new QPushButton(tr("Export PNG…"), this);
     exportButton->setObjectName(QStringLiteral("dependencyGraphExport"));
     const auto makeZoomButton = [this](const QString &text, const QString &name, const QString &tip) {
@@ -331,8 +334,13 @@ DependencyGraphWidget::DependencyGraphWidget(QWidget *parent)
     bar->addWidget(zoomIn);
     bar->addWidget(fitButton);
     bar->addWidget(m_direction);
+    m_importsOnly->setObjectName(QStringLiteral("dependencyGraphImportsOnly"));
+    m_importsOnly->setChecked(true);
+    m_importsOnly->setToolTip(tr("On: a symbol can only use symbols in its own file or in files it imports or includes.\n"
+                                 "Off: any file in the project can be linked (finds more, but also more false links)."));
+    bar->addWidget(m_importsOnly);
     bar->addWidget(m_depth);
-    bar->addWidget(refresh);
+    bar->addWidget(refreshButton);
     bar->addWidget(exportButton);
     layout->addLayout(bar);
     m_view->setObjectName(QStringLiteral("dependencyGraphView"));
@@ -356,15 +364,10 @@ DependencyGraphWidget::DependencyGraphWidget(QWidget *parent)
     connect(fitButton, &QPushButton::clicked, this, [this] { m_autoFit = true; fitGraph(); });
     connect(m_direction, &QComboBox::currentIndexChanged, this, [this] { redraw(); });
     connect(m_depth, &QComboBox::currentIndexChanged, this, [this] { redraw(); });
+    connect(m_importsOnly, &QCheckBox::toggled, this, [this] { reanalyze(); });
+
     connect(m_back, &QPushButton::clicked, this, [this] { goBack(); });
-    connect(refresh, &QPushButton::clicked, this, [this] {
-        const QString file = m_focus >= 0 ? m_index.symbols.at(m_focus).file : QString{};
-        const QString name = m_focus >= 0 ? m_index.symbols.at(m_focus).name : QString{};
-        rebuildIndex();
-        for (const auto &symbol : m_index.symbols)
-            if (symbol.file == file && symbol.name == name) { focusOnSymbol(symbol.id); return; }
-        redraw();
-    });
+    connect(refreshButton, &QPushButton::clicked, this, [this] { refresh(); });
     connect(exportButton, &QPushButton::clicked, this, [this] { exportImage(); });
     showEmpty(tr("Put the cursor inside a function, method or class and run “Show Dependency Graph” (Ctrl+Alt+G)."));
 }
@@ -372,6 +375,9 @@ DependencyGraphWidget::DependencyGraphWidget(QWidget *parent)
 void DependencyGraphWidget::showEmpty(const QString &text)
 {
     m_scene->clear();
+    m_focus = -1;                       // nothing is focused while the empty message shows
+    m_nodeItems.clear();
+    m_edgeItems.clear();
     m_title->setText(QString{});
     auto *item = m_scene->addText(text);
     item->setDefaultTextColor(palette().color(QPalette::PlaceholderText));
@@ -418,7 +424,10 @@ void DependencyGraphWidget::rebuildIndex()
         files.push_back(std::move(file));
         if (++counter % 25 == 0) QCoreApplication::processEvents();
     }
-    m_index = DependencyAnalyzer::build(files);
+    m_files = files;
+    DependencyAnalyzer::Options options;
+    options.importedOnly = m_importsOnly->isChecked();
+    m_index = DependencyAnalyzer::build(m_files, options);
     m_status->setText(tr("%1 symbols, %2 links in %3 files").arg(m_index.symbols.size()).arg(m_index.linkCount).arg(files.size()));
 }
 
@@ -681,4 +690,75 @@ void DependencyGraphWidget::applyLimits()
     for (int i = 0; i < m_depth->count(); ++i) widest = qMax(widest, m_depth->fontMetrics().horizontalAdvance(m_depth->itemText(i)));
     m_depth->view()->setMinimumWidth(widest + 48);
     m_depth->setMinimumContentsLength(9);
+}
+
+void DependencyGraphWidget::setHost(Host host)
+{
+    m_host = std::move(host);
+    // The setting only chooses the starting state; the check box can still be flipped per session.
+    if (m_host.setting) {
+        const QString value = m_host.setting(QStringLiteral("imports_only"), QStringLiteral("true")).trimmed().toLower();
+        const QSignalBlocker blocker(m_importsOnly);
+        m_importsOnly->setChecked(!(value == QLatin1String("false") || value == QLatin1String("0")
+                                    || value == QLatin1String("no") || value == QLatin1String("off")));
+    }
+    applyLimits();
+}
+
+// Re-runs the analysis on the files already read (the match mode changed) and keeps the focus.
+void DependencyGraphWidget::reanalyze()
+{
+    if (m_files.isEmpty()) return;
+    QString file;
+    QString name;
+    int line = 0;
+    if (m_focus >= 0 && m_focus < m_index.symbols.size()) {
+        file = m_index.symbols.at(m_focus).file;
+        name = m_index.symbols.at(m_focus).name;
+        line = m_index.symbols.at(m_focus).line;
+    }
+    DependencyAnalyzer::Options options;
+    options.importedOnly = m_importsOnly->isChecked();
+    m_index = DependencyAnalyzer::build(m_files, options);
+    m_focus = -1;
+    for (const auto &symbol : m_index.symbols)
+        if (symbol.file == file && symbol.name == name && symbol.line == line) { m_focus = symbol.id; break; }
+    m_history.clear();
+    m_back->setEnabled(false);
+    if (m_focus >= 0) redraw();
+    else m_status->setText(tr("%1 symbols, %2 links in %3 files").arg(m_index.symbols.size()).arg(m_index.linkCount).arg(m_files.size()));
+}
+
+// Refresh: re-reads the project and goes to the function or class under the editor cursor as it is
+// now. If the cursor is not inside one, the graph stays on what it showed (found again by name).
+void DependencyGraphWidget::refresh()
+{
+    QString file;
+    QString name;
+    int line = 0;
+    if (m_focus >= 0 && m_focus < m_index.symbols.size()) {
+        file = m_index.symbols.at(m_focus).file;
+        name = m_index.symbols.at(m_focus).name;
+        line = m_index.symbols.at(m_focus).line;
+    }
+    applyLimits();
+    rebuildIndex();
+    const QString path = m_host.activePath ? m_host.activePath() : QString{};
+    int cursorLine = 0;
+    int cursorColumn = 0;
+    if (!path.isEmpty() && m_host.cursor && m_host.cursor(&cursorLine, &cursorColumn)) {
+        const int id = DependencyAnalyzer::symbolAt(m_index, path, cursorLine);
+        if (id >= 0) {
+            m_history.clear();
+            m_back->setEnabled(false);
+            m_focus = -1;               // a fresh start: Back should not return to the old symbol
+            focusOnSymbol(id);
+            return;
+        }
+    }
+    for (const auto &symbol : m_index.symbols) {
+        if (symbol.file == file && symbol.name == name && symbol.line == line) { focusOnSymbol(symbol.id); return; }
+    }
+    if (m_focus >= 0 && m_focus < m_index.symbols.size()) redraw();
+    else showEmpty(tr("Open a source file and place the cursor inside a function or class, then press Refresh."));
 }

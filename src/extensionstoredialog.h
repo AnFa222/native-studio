@@ -42,6 +42,7 @@ private:
         QString binarySha256;
         QString manifestSha256;
         QStringList permissions;
+        QString minHostVersion;
     };
 
     [[nodiscard]] static QList<CatalogEntry> parseCatalog(

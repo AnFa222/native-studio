@@ -33,6 +33,7 @@ struct NativeExtensionInfo
     QString filePath;
     QString manifestPath;
     QStringList permissions;
+    QString minHostVersion;     // optional: oldest Native Studio this extension works with
     uint32_t abiVersion = 0;
     bool bundled = false;
     bool enabled = true;
@@ -57,6 +58,8 @@ public:
     ExtensionManager(MainWindow *window, QMenu *extensionsMenu, QObject *parent = nullptr);
     ~ExtensionManager() override;
 
+    // The running Native Studio version (e.g. "0.25.0").
+    [[nodiscard]] static QString hostVersion();
     int loadExtensions(const QString &directory, bool bundled = false);
     int loadDefaultExtensions();
     void loadDefaultExtensionsAsync();

@@ -138,10 +138,13 @@ void ExtensionStoreDialog::rebuildTable()
         const bool isInstalled = found != installed.cend();
         // An update that is staged waits for a restart: the old version is still the loaded one.
         const bool staged = isInstalled && found->pendingRestart;
-        const bool canUpdate = isInstalled && !found->bundled && !staged
+        const bool tooOld = !entry.minHostVersion.isEmpty()
+            && ReleaseCatalog::isNewerVersion(entry.minHostVersion, ExtensionManager::hostVersion());
+        const bool canUpdate = isInstalled && !found->bundled && !staged && !tooOld
             && newerVersion(entry.version, found->version);
         QString status = tr("Available");
-        if (staged) status = tr("Restart required");
+        if (tooOld) status = tr("Needs Native Studio %1").arg(entry.minHostVersion);
+        else if (staged) status = tr("Restart required");
         else if (isInstalled) status = canUpdate ? tr("Update available") : tr("Installed");
         const QStringList values{entry.name, entry.version, entry.author,
             isInstalled ? found->version : QStringLiteral("—"), status};
@@ -187,11 +190,15 @@ void ExtensionStoreDialog::updateSelection()
         });
     const bool isInstalled = found != installed.cend();
     const bool staged = isInstalled && found->pendingRestart;
-    const bool canUpdate = isInstalled && !found->bundled && !staged
+    const bool tooOld = !entry.minHostVersion.isEmpty()
+        && ReleaseCatalog::isNewerVersion(entry.minHostVersion, ExtensionManager::hostVersion());
+    const bool canUpdate = isInstalled && !found->bundled && !staged && !tooOld
         && newerVersion(entry.version, found->version);
     m_install->setText(canUpdate ? tr("Update") : tr("Install"));
-    m_install->setEnabled(!staged && (!isInstalled || canUpdate));
-    m_install->setToolTip(staged ? tr("Already installed or updated: restart Native Studio to finish.") : QString{});
+    m_install->setEnabled(!staged && !tooOld && (!isInstalled || canUpdate));
+    m_install->setToolTip(tooOld ? tr("Needs Native Studio %1 or newer; this is %2. Update Native Studio first.")
+                                       .arg(entry.minHostVersion, ExtensionManager::hostVersion())
+                          : staged ? tr("Already installed or updated: restart Native Studio to finish.") : QString{});
     m_details->setText(tr("%1%2\nPermissions: %3")
         .arg(entry.description,
              entry.author.isEmpty() ? QString{} : tr(" — %1").arg(entry.author),
@@ -278,6 +285,7 @@ QList<ExtensionStoreDialog::CatalogEntry> ExtensionStoreDialog::parseCatalog(
             object.value(QStringLiteral("binaries")).toObject(), release);
         entry.binaryUrl = binary.url;
         entry.binarySha256 = binary.sha256;
+        entry.minHostVersion = object.value(QStringLiteral("minHostVersion")).toString().trimmed();
         for (const QJsonValue &permission : object.value(QStringLiteral("permissions")).toArray())
             entry.permissions.push_back(permission.toString());
         if (!entry.id.isEmpty() && !entry.name.isEmpty() && !entry.version.isEmpty()

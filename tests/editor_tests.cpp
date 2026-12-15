@@ -192,6 +192,8 @@ private slots:
     void settingsBackupRoundTrips();
     void settingsDialogExposesNewFeatures();
     void editorAreaViewReopensInEditorArea();
+    void dependencyMatchingIsCallAndImportAware();
+    void extensionManifestCanRequireNewerHost();
     void symbolRangesFindBodies();
     void dependencyAnalyzerLinksSymbols();
     void hostExposesSymbolsAndProjectFiles();
@@ -3021,6 +3023,119 @@ CodeEditor *activeEditorOf(MainWindow &window)
 }
 }
 
+void EditorTests::dependencyMatchingIsCallAndImportAware()
+{
+    using namespace DependencyAnalyzer;
+    const auto json = [](std::initializer_list<std::tuple<const char *, const char *, int, int, int>> items) {
+        QJsonArray array;
+        for (const auto &[name, kind, line, end, depth] : items)
+            array.push_back(QJsonObject{{QStringLiteral("name"), QString::fromLatin1(name)},
+                                        {QStringLiteral("kind"), QString::fromLatin1(kind)},
+                                        {QStringLiteral("line"), line}, {QStringLiteral("endLine"), end},
+                                        {QStringLiteral("depth"), depth}});
+        return QJsonDocument(array).toJson(QJsonDocument::Compact);
+    };
+    // log.py defines error(); engine.py imports log; other.py is unrelated but also calls "error".
+    SourceFile log;
+    log.path = QStringLiteral("C:/p/log.py");
+    log.text = QStringLiteral("def error(message):\n    print(message)\n");
+    log.symbolsJson = json({{"error", "function", 1, 2, 0}});
+    SourceFile engine;
+    engine.path = QStringLiteral("C:/p/engine.py");
+    engine.text = QStringLiteral("from log import error\n\ndef run(error_count):\n    error = 1\n    error(\"x\")\n"
+                                 "\ndef quiet(x):\n    error = x\n    return error\n");
+    engine.symbolsJson = json({{"run", "function", 3, 5, 0}, {"quiet", "function", 7, 9, 0}});
+    SourceFile other;
+    other.path = QStringLiteral("C:/p/other.py");
+    other.text = QStringLiteral("def tidy():\n    error(2)\n");
+    other.symbolsJson = json({{"tidy", "function", 1, 2, 0}});
+
+    const auto find = [](const Index &index, const char *name) {
+        for (const auto &s : index.symbols) if (s.name == QLatin1String(name)) return s.id;
+        return -1;
+    };
+    // Default: calls only + imports only.
+    Index strict = build({log, engine, other});
+    QCOMPARE(strict.uses.value(find(strict, "run")), (QList<int>{find(strict, "error")}));
+    QVERIFY2(strict.uses.value(find(strict, "quiet")).isEmpty(), "a variable named like a function is not a call");
+    QVERIFY2(strict.uses.value(find(strict, "tidy")).isEmpty(), "other.py does not import log.py");
+    // Imports off: the unrelated file links too, but a variable still is not a call.
+    Options all;
+    all.importedOnly = false;
+    Index loose = build({log, engine, other}, all);
+    QCOMPARE(loose.uses.value(find(loose, "tidy")), (QList<int>{find(loose, "error")}));
+    QVERIFY(loose.uses.value(find(loose, "quiet")).isEmpty());
+    // Calls off: even a plain mention counts.
+    Options mentions;
+    mentions.callsOnly = false;
+    Index mentioned = build({log, engine, other}, mentions);
+    QVERIFY(mentioned.uses.value(find(mentioned, "quiet")).contains(find(mentioned, "error")));
+
+    // Member calls prefer members; classes count without parentheses; Go sees its own folder.
+    SourceFile shapes;
+    shapes.path = QStringLiteral("C:/p/shapes.cpp");
+    shapes.text = QStringLiteral("void draw() {}\nclass Box { void draw() {} };\n"
+                                 "void use() {\n  Box b;\n  b.draw();\n}\nvoid plain() {\n  draw();\n}\n");
+    shapes.symbolsJson = json({{"draw", "function", 1, 1, 0}, {"Box", "class", 2, 2, 0}, {"draw", "method", 2, 2, 1},
+                               {"use", "function", 3, 6, 0}, {"plain", "function", 7, 9, 0}});
+    Index cpp = build({shapes});
+    QList<int> useTargets = cpp.uses.value(find(cpp, "use"));
+    QVERIFY(useTargets.contains(find(cpp, "Box")));                           // `Box b;` has no parentheses
+    int memberDraw = -1, freeDraw = -1;
+    for (const auto &s : cpp.symbols) if (s.name == QLatin1String("draw")) (s.kind == QLatin1String("method") ? memberDraw : freeDraw) = s.id;
+    QVERIFY(useTargets.contains(memberDraw) && !useTargets.contains(freeDraw));   // b.draw() -> the method
+    QVERIFY(cpp.uses.value(find(cpp, "plain")).contains(freeDraw));               // draw() -> the free function
+    SourceFile goA, goB;
+    goA.path = QStringLiteral("C:/p/pkg/a.go");
+    goA.text = QStringLiteral("package pkg\nfunc A() {\n  B()\n}\n");
+    goA.symbolsJson = json({{"A", "function", 2, 4, 0}});
+    goB.path = QStringLiteral("C:/p/pkg/b.go");
+    goB.text = QStringLiteral("package pkg\nfunc B() {}\n");
+    goB.symbolsJson = json({{"B", "function", 2, 2, 0}});
+    Index go = build({goA, goB});
+    QCOMPARE(go.uses.value(find(go, "A")), (QList<int>{find(go, "B")}));
+    // symbolAt tolerates different spellings of the path.
+    QCOMPARE(symbolAt(strict, QStringLiteral("c:\\P\\Engine.py"), 4), find(strict, "run"));
+}
+
+void EditorTests::extensionManifestCanRequireNewerHost()
+{
+    ApplicationSettingsGuard applicationSettings;
+    QTemporaryDir userExtensions;
+    QVERIFY(userExtensions.isValid());
+    EnvironmentGuard extensionDirectory(
+        QByteArrayLiteral("NATIVE_STUDIO_USER_EXTENSION_DIR"), userExtensions.path().toUtf8());
+    MainWindow window;
+    window.loadServicesNow();
+    QString storeDirectory = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("extensions/store"));
+    if (!QDir(storeDirectory).exists())
+        storeDirectory = QDir(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral(".."))).filePath(QStringLiteral("extensions/store"));
+    // A copy of the graph's manifest that asks for a Native Studio from the far future.
+    QTemporaryDir staging;
+    QVERIFY(staging.isValid());
+    QVERIFY(QFile::copy(QDir(storeDirectory).filePath(QStringLiteral("native_dependency_graph.dll")),
+                        staging.filePath(QStringLiteral("native_dependency_graph.dll"))));
+    QFile source(QDir(storeDirectory).filePath(QStringLiteral("native_dependency_graph.json")));
+    QVERIFY(source.open(QIODevice::ReadOnly));
+    QJsonObject manifest = QJsonDocument::fromJson(source.readAll()).object();
+    QVERIFY(!manifest.value(QStringLiteral("minHostVersion")).toString().isEmpty());     // the graph declares one
+    const QString manifestPath = staging.filePath(QStringLiteral("future.json"));
+    manifest.insert(QStringLiteral("minHostVersion"), QStringLiteral("99.0.0"));
+    QFile future(manifestPath);
+    QVERIFY(future.open(QIODevice::WriteOnly));
+    future.write(QJsonDocument(manifest).toJson());
+    future.close();
+    QString error;
+    bool restart = false;
+    QVERIFY(!window.extensionManager()->importExtension(manifestPath, &error, &restart));
+    QVERIFY2(error.contains(QStringLiteral("99.0.0")) && error.contains(ExtensionManager::hostVersion()), qPrintable(error));
+    manifest.insert(QStringLiteral("minHostVersion"), ExtensionManager::hostVersion());   // exactly this version is fine
+    QVERIFY(future.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    future.write(QJsonDocument(manifest).toJson());
+    future.close();
+    QVERIFY2(window.extensionManager()->importExtension(manifestPath, &error, &restart), qPrintable(error));
+}
+
 void EditorTests::editorAreaViewReopensInEditorArea()
 {
     ApplicationSettingsGuard applicationSettings;
@@ -3112,8 +3227,8 @@ void EditorTests::dependencyAnalyzerLinksSymbols()
                                  {"total", "function", 9, 12}, {"MAX", "macro", 13, 13}});
     SourceFile app;
     app.path = QStringLiteral("C:/p/app.py");
-    app.text = QStringLiteral("def main():\n    # total is mentioned in a comment\n    print(total(2))\n    return Circle\n");
-    app.symbolsJson = json({{"main", "function", 1, 4}});
+    app.text = QStringLiteral("from geometry import total, Circle\ndef main():\n    # total is mentioned in a comment\n    print(total(2))\n    return Circle\n");
+    app.symbolsJson = json({{"main", "function", 2, 5}});
 
     SourceFile again = geometry;                                              // same file, spelled differently
     again.path = QStringLiteral("C:\\P\\Geometry.cpp");
@@ -3312,7 +3427,8 @@ void EditorTests::dependencyGraphExtensionShowsGraph()
         return 1;
     };
     QCOMPARE(descriptor->activate(descriptor->extension_context, &api, reinterpret_cast<NsExtensionHandle>(quintptr(1))), 0);
-    QCOMPARE(settingKeys, (QStringList{"unsafe_deep_graphs", "unsafe_max_depth", "unsafe_max_nodes"}));
+    QCOMPARE(settingKeys, (QStringList{"unsafe_deep_graphs", "unsafe_max_depth", "unsafe_max_nodes",
+                                       "imports_only"}));
     QVERIFY(unsafeLabel.contains(QStringLiteral("unsafe")));
     QCOMPARE(unsafeMinimum, 7);
     QCOMPARE(captured.viewId, QByteArray("dependency.graph"));
@@ -3502,6 +3618,23 @@ void EditorTests::dependencyGraphExtensionShowsGraph()
     activeEditorOf(window)->setTextCursor(QTextCursor(activeEditorOf(window)->document()->findBlockByNumber(3)));
     captured.command.callback(captured.command.user_data, nullptr);
     QVERIFY(title->text().isEmpty());
+
+    // Refresh goes to the function under the cursor as it is now (e.g. a file opened after the graph).
+    auto *refreshButton = created->findChild<QPushButton *>(QStringLiteral("dependencyGraphRefresh"));
+    QVERIFY(refreshButton != nullptr);
+    QVERIFY(created->findChild<QCheckBox *>(QStringLiteral("dependencyGraphFollow")) == nullptr);   // no follow mode
+    activeEditorOf(window)->setTextCursor(QTextCursor(activeEditorOf(window)->document()->findBlockByNumber(9)));   // total()
+    QTest::qWait(900);
+    QVERIFY2(title->text().isEmpty(), "the graph does not move on its own");
+    refreshButton->click();
+    QVERIFY2(title->text().contains(QStringLiteral("total")), qPrintable(title->text()));
+    activeEditorOf(window)->setTextCursor(QTextCursor(activeEditorOf(window)->document()->findBlockByNumber(3)));   // blank line
+    refreshButton->click();
+    QVERIFY2(title->text().contains(QStringLiteral("total")), "outside any function, Refresh keeps what was shown");
+    activeEditorOf(window)->setTextCursor(QTextCursor(activeEditorOf(window)->document()->findBlockByNumber(5)));   // cube()
+    refreshButton->click();
+    QVERIFY2(title->text().contains(QStringLiteral("cube")), qPrintable(title->text()));
+    QVERIFY(!created->findChild<QPushButton *>(QStringLiteral("dependencyGraphBack"))->isEnabled());
 
     delete created;
     descriptor->deactivate(descriptor->extension_context);

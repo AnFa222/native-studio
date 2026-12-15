@@ -94,6 +94,7 @@ foreach ($manifestFile in Get-ChildItem (Join-Path $root "extensions") -Recurse 
     Merge-Entry $extIndex "extensions" @{
         id = $m.id; name = $m.name; version = $m.version; description = $m.description
         author = $m.author; permissions = @($m.permissions)
+        minHostVersion = $m.minHostVersion
         manifest = @{ file = $manifestAsset; sha256 = (Get-Hash $manifestFile.FullName) }
         binaries = @{ $platform = @{ file = $binaryName; sha256 = (Get-Hash $binary.FullName) } }
     }

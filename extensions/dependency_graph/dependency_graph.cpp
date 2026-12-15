@@ -126,12 +126,16 @@ int32_t activate(void *, const NsHostApi *host, NsExtensionHandle extension)
          NS_SETTING_INTEGER, view("12"), 7, 50, nullptr, 0},
         {sizeof(NsSettingSpec), view("unsafe_max_nodes"), view("\xE2\x9A\xA0 Maximum nodes drawn (unsafe mode)"),
          view("Most symbols drawn in one graph while unsafe mode is on (121 to 5000). Only used when unsafe mode is enabled."),
-         NS_SETTING_INTEGER, view("600"), 121, 5000, nullptr, 0}
+         NS_SETTING_INTEGER, view("600"), 121, 5000, nullptr, 0},
+        {sizeof(NsSettingSpec), view("imports_only"), view("Imports only"),
+         view("Start with \"Imports only\" on: a symbol can only use symbols in its own file or in files it "
+              "imports or includes. Turn off to link across any file in the project (more links, more false ones)."),
+         NS_SETTING_BOOLEAN, view("true"), 0, 0, nullptr, 0}
     };
     const NsSettingsPageSpec settingsPage{
         sizeof(NsSettingsPageSpec), view("Dependency Graph"),
         view("Limits for the Dependency Graph view."),
-        view("dependency graph depth nodes unsafe limit"), settings, 3
+        view("dependency graph depth nodes unsafe limit imports"), settings, 4
     };
     if (!host->register_settings_page(host->host_context, extension, &settingsPage)) return -1;
     return host->register_view(host->host_context, extension, &graphView)
@@ -147,7 +151,7 @@ void deactivate(void *)
 const NsExtensionDescriptor descriptor{
     sizeof(NsExtensionDescriptor), NS_EXTENSION_ABI_VERSION,
     view("dev.nativestudio.dependency_graph"), view("Dependency Graph"),
-    view("1.0.5"), nullptr, &activate, &deactivate
+    view("1.0.6"), nullptr, &activate, &deactivate
 };
 }
 

@@ -2,11 +2,13 @@
 
 #include "dependencyanalyzer.h"
 
+#include <QSet>
 #include <QTimer>
 #include <QWidget>
 
 #include <functional>
 
+class QCheckBox;
 class QComboBox;
 class QGraphicsItem;
 class QGraphicsScene;
@@ -34,7 +36,7 @@ public:
 
     explicit DependencyGraphWidget(QWidget *parent = nullptr);
 
-    void setHost(Host host) { m_host = std::move(host); applyLimits(); }
+    void setHost(Host host);
     // Re-indexes the project and shows the graph for the symbol under the editor cursor.
     void focusOnCursor();
     void focusOnSymbol(int symbolId);
@@ -48,6 +50,8 @@ public:
 private:
     void redraw();
     void applyLimits();
+    void reanalyze();
+    void refresh();
     void fitGraph();
     void highlightPathTo(int symbolId);
     void goBack();
@@ -56,6 +60,7 @@ private:
 
     Host m_host;
     DependencyAnalyzer::Index m_index;
+    QList<DependencyAnalyzer::SourceFile> m_files;     // kept so toggling the match mode need not re-read
     int m_focus = -1;
     int m_shownNodes = 0;
     int m_shownEdges = 0;
@@ -75,6 +80,7 @@ private:
     QLabel *m_status = nullptr;
     QComboBox *m_direction = nullptr;
     QComboBox *m_depth = nullptr;
+    QCheckBox *m_importsOnly = nullptr;
     QPushButton *m_back = nullptr;
     QGraphicsScene *m_scene = nullptr;
     QGraphicsView *m_view = nullptr;
