@@ -14,6 +14,18 @@ constexpr NsStringView view(const char (&text)[Size]) { return {text, Size - 1};
 NsStringView viewOf(const QByteArray &bytes) { return {bytes.constData(), static_cast<size_t>(bytes.size())}; }
 
 const NsHostApi *hostApi = nullptr;
+NsExtensionHandle extensionHandle = nullptr;
+
+QString setting(const QString &key, const QString &fallback)
+{
+    if (!hostApi || !hostApi->get_extension_setting || !extensionHandle) return fallback;
+    const QByteArray name = key.toUtf8();
+    const size_t required = hostApi->get_extension_setting(hostApi->host_context, extensionHandle, viewOf(name), nullptr, 0);
+    if (required == 0) return fallback;
+    QByteArray value(qsizetype(required), Qt::Uninitialized);
+    hostApi->get_extension_setting(hostApi->host_context, extensionHandle, viewOf(name), value.data(), required);
+    return QString::fromUtf8(value);
+}
 QPointer<DependencyGraphWidget> graphWidget;
 
 QByteArray fetch(const std::function<size_t(char *, size_t)> &call)
@@ -61,6 +73,7 @@ DependencyGraphWidget::Host makeHost()
         const QByteArray utf8 = path.toUtf8();
         hostApi->reveal_file_line(hostApi->host_context, viewOf(utf8), uint32_t(line));
     };
+    host.setting = [](const QString &key, const QString &fallback) { return setting(key, fallback); };
     host.message = [](const QString &text) {
         const QByteArray utf8 = text.toUtf8();
         hostApi->show_message(hostApi->host_context, viewOf(utf8), 3500);
@@ -86,11 +99,13 @@ void showGraph(void *, const NsCommandContext *)
 
 int32_t activate(void *, const NsHostApi *host, NsExtensionHandle extension)
 {
+    extensionHandle = extension;
     const size_t requiredSize = offsetof(NsHostApi, read_project_file) + sizeof(host->read_project_file);
     if (!host || host->abi_version != NS_EXTENSION_ABI_VERSION || host->struct_size < requiredSize
         || !host->register_command || !host->register_view || !host->show_view || !host->show_message
         || !host->get_active_document_path || !host->get_active_cursor || !host->get_document_symbols
-        || !host->list_project_files || !host->read_project_file || !host->reveal_file_line) return -1;
+        || !host->list_project_files || !host->read_project_file || !host->reveal_file_line
+        || !host->register_settings_page || !host->get_extension_setting) return -1;
     hostApi = host;
     const NsCommandSpec command{
         sizeof(NsCommandSpec), view("dev.nativestudio.dependency_graph.show"),
@@ -100,6 +115,25 @@ int32_t activate(void *, const NsHostApi *host, NsExtensionHandle extension)
         sizeof(NsViewSpec), view("dependency.graph"), view("DEPENDENCY GRAPH"),
         view("dependencyGraphDock"), NS_VIEW_LOCATION_EDITOR, &createView, &projectChanged, nullptr
     };
+    // Off by default. Deeper graphs can freeze the window and use a lot of memory on big projects.
+    const NsSettingSpec settings[]{
+        {sizeof(NsSettingSpec), view("unsafe_deep_graphs"), view("\xE2\x9A\xA0 Allow deeper graphs (unsafe)"),
+         view("UNSAFE: lifts the depth limit of 6 and the 120-node limit. Large depths on big projects can make "
+              "Native Studio slow or unresponsive and use a lot of memory. Takes effect the next time a graph is shown."),
+         NS_SETTING_BOOLEAN, view("false"), 0, 0, nullptr, 0},
+        {sizeof(NsSettingSpec), view("unsafe_max_depth"), view("\xE2\x9A\xA0 Maximum depth (unsafe mode)"),
+         view("Highest depth offered while unsafe mode is on (7 to 50). Only used when the setting above is enabled."),
+         NS_SETTING_INTEGER, view("12"), 7, 50, nullptr, 0},
+        {sizeof(NsSettingSpec), view("unsafe_max_nodes"), view("\xE2\x9A\xA0 Maximum nodes drawn (unsafe mode)"),
+         view("Most symbols drawn in one graph while unsafe mode is on (121 to 5000). Only used when unsafe mode is enabled."),
+         NS_SETTING_INTEGER, view("600"), 121, 5000, nullptr, 0}
+    };
+    const NsSettingsPageSpec settingsPage{
+        sizeof(NsSettingsPageSpec), view("Dependency Graph"),
+        view("Limits for the Dependency Graph view."),
+        view("dependency graph depth nodes unsafe limit"), settings, 3
+    };
+    if (!host->register_settings_page(host->host_context, extension, &settingsPage)) return -1;
     return host->register_view(host->host_context, extension, &graphView)
         && host->register_command(host->host_context, extension, &command) ? 0 : -1;
 }
@@ -107,12 +141,13 @@ int32_t activate(void *, const NsHostApi *host, NsExtensionHandle extension)
 void deactivate(void *)
 {
     hostApi = nullptr;
+    extensionHandle = nullptr;
 }
 
 const NsExtensionDescriptor descriptor{
     sizeof(NsExtensionDescriptor), NS_EXTENSION_ABI_VERSION,
     view("dev.nativestudio.dependency_graph"), view("Dependency Graph"),
-    view("1.0.3"), nullptr, &activate, &deactivate
+    view("1.0.4"), nullptr, &activate, &deactivate
 };
 }
 

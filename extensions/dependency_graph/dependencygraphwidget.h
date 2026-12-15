@@ -29,11 +29,12 @@ public:
         std::function<bool(int *, int *)> cursor;
         std::function<void(const QString &, int)> reveal;
         std::function<void(const QString &)> message;
+        std::function<QString(const QString &, const QString &)> setting;   // key, fallback
     };
 
     explicit DependencyGraphWidget(QWidget *parent = nullptr);
 
-    void setHost(Host host) { m_host = std::move(host); }
+    void setHost(Host host) { m_host = std::move(host); applyLimits(); }
     // Re-indexes the project and shows the graph for the symbol under the editor cursor.
     void focusOnCursor();
     void focusOnSymbol(int symbolId);
@@ -46,6 +47,7 @@ public:
 
 private:
     void redraw();
+    void applyLimits();
     void fitGraph();
     void highlightPathTo(int symbolId);
     void goBack();
@@ -58,6 +60,9 @@ private:
     int m_shownNodes = 0;
     int m_shownEdges = 0;
     bool m_autoFit = true;
+    int m_maxDepth = 6;
+    int m_maxNodes = 120;
+    bool m_unsafe = false;
     struct EdgeRecord { int from; int to; QGraphicsItem *item; };
     QHash<int, QGraphicsItem *> m_nodeItems;
     QList<EdgeRecord> m_edgeItems;

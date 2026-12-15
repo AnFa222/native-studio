@@ -3246,13 +3246,35 @@ void EditorTests::dependencyGraphExtensionShowsGraph()
     api.read_project_file = [](void *, NsStringView p, char *b, size_t c) -> size_t {
         return copyFn(hostWindow->projectFileText(QString::fromUtf8(p.data, qsizetype(p.size))).toUtf8(), b, c);
     };
+    static QHash<QString, QString> extensionSettings;
+    extensionSettings.clear();
+    static QStringList settingKeys;
+    static QString unsafeLabel;
+    static int unsafeMinimum = 0;
+    settingKeys.clear();
+    api.register_settings_page = [](void *, NsExtensionHandle, const NsSettingsPageSpec *page) -> int32_t {
+        for (size_t i = 0; i < page->setting_count; ++i) {
+            settingKeys << QString::fromUtf8(page->settings[i].key.data, qsizetype(page->settings[i].key.size));
+            if (i == 1) {
+                unsafeLabel = QString::fromUtf8(page->settings[i].label.data, qsizetype(page->settings[i].label.size));
+                unsafeMinimum = int(page->settings[i].minimum);
+            }
+        }
+        return 1;
+    };
+    api.get_extension_setting = [](void *, NsExtensionHandle, NsStringView key, char *b, size_t c) -> size_t {
+        return copyFn(extensionSettings.value(QString::fromUtf8(key.data, qsizetype(key.size))).toUtf8(), b, c);
+    };
     static QString revealed;
     revealed.clear();
     api.reveal_file_line = [](void *, NsStringView p, uint32_t line) -> int32_t {
         revealed = QStringLiteral("%1:%2").arg(QFileInfo(QString::fromUtf8(p.data, qsizetype(p.size))).fileName()).arg(line);
         return 1;
     };
-    QCOMPARE(descriptor->activate(descriptor->extension_context, &api, nullptr), 0);
+    QCOMPARE(descriptor->activate(descriptor->extension_context, &api, reinterpret_cast<NsExtensionHandle>(quintptr(1))), 0);
+    QCOMPARE(settingKeys, (QStringList{"unsafe_deep_graphs", "unsafe_max_depth", "unsafe_max_nodes"}));
+    QVERIFY(unsafeLabel.contains(QStringLiteral("unsafe")));
+    QCOMPARE(unsafeMinimum, 7);
     QCOMPARE(captured.viewId, QByteArray("dependency.graph"));
     QCOMPARE(captured.view.default_location, uint32_t(NS_VIEW_LOCATION_EDITOR));
     QCOMPARE(captured.commandId, QByteArray("dev.nativestudio.dependency_graph.show"));
@@ -3362,6 +3384,25 @@ void EditorTests::dependencyGraphExtensionShowsGraph()
     QVERIFY2(status->text().contains(QStringLiteral("showing 3 nodes")), qPrintable(status->text()));
     depthBox->setCurrentIndex(3);
     QVERIFY2(status->text().contains(QStringLiteral("showing 3 nodes")), qPrintable(status->text()));
+    depthBox->setCurrentIndex(1);
+    // Unsafe mode (off by default) offers deeper graphs, each marked as unsafe.
+    QCOMPARE(depthBox->itemText(depthBox->count() - 1), QStringLiteral("Depth 6"));
+    extensionSettings.insert(QStringLiteral("unsafe_deep_graphs"), QStringLiteral("true"));
+    extensionSettings.insert(QStringLiteral("unsafe_max_depth"), QStringLiteral("12"));
+    captured.command.callback(captured.command.user_data, nullptr);
+    QCOMPARE(depthBox->count(), 12);
+    QVERIFY(depthBox->itemText(11).contains(QStringLiteral("unsafe")));
+    QVERIFY(!depthBox->itemText(5).contains(QStringLiteral("unsafe")));
+    QVERIFY2(status->text().contains(QStringLiteral("unsafe limits on")), qPrintable(status->text()));
+    depthBox->setCurrentIndex(9);
+    QVERIFY2(status->text().contains(QStringLiteral("showing 3 nodes")), qPrintable(status->text()));
+    extensionSettings.insert(QStringLiteral("unsafe_max_depth"), QStringLiteral("999"));   // out-of-range is clamped
+    captured.command.callback(captured.command.user_data, nullptr);
+    QCOMPARE(depthBox->count(), 50);
+    extensionSettings.clear();                                                             // switched off again
+    captured.command.callback(captured.command.user_data, nullptr);
+    QCOMPARE(depthBox->count(), 6);
+    QVERIFY(depthBox->currentData().toInt() <= 6);
     depthBox->setCurrentIndex(1);
 
     // Direction and depth controls redraw: cube uses square (1 link) and is used by total (1 link).

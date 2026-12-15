@@ -24,6 +24,7 @@
 #include <QVBoxLayout>
 #include <QResizeEvent>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QWheelEvent>
 
@@ -419,6 +420,7 @@ void DependencyGraphWidget::rebuildIndex()
 
 void DependencyGraphWidget::focusOnCursor()
 {
+    applyLimits();
     rebuildIndex();
     const QString path = m_host.activePath ? m_host.activePath() : QString{};
     int line = 0;
@@ -459,7 +461,8 @@ void DependencyGraphWidget::redraw()
 {
     if (m_focus < 0 || m_focus >= m_index.symbols.size()) return;
     const auto direction = static_cast<DependencyAnalyzer::Direction>(m_direction->currentData().toInt());
-    const auto graph = DependencyAnalyzer::subgraph(m_index, m_focus, m_depth->currentData().toInt(), direction);
+    applyLimits();
+    const auto graph = DependencyAnalyzer::subgraph(m_index, m_focus, m_depth->currentData().toInt(), direction, m_maxNodes);
     m_scene->clear();
     const auto &focusSymbol = m_index.symbols.at(m_focus);
     m_title->setText(tr("%1 %2  —  %3:%4").arg(focusSymbol.kind, focusSymbol.name, shortFile(focusSymbol.file)).arg(focusSymbol.line));
@@ -563,9 +566,10 @@ void DependencyGraphWidget::redraw()
     m_shownEdges = static_cast<int>(graph.edges.size());
     m_autoFit = true;
     fitGraph();
-    m_status->setText(tr("%1 symbols, %2 links in project  ·  showing %3 nodes, %4 links%5")
+    m_status->setText(tr("%1 symbols, %2 links in project  ·  showing %3 nodes, %4 links%5%6")
                           .arg(m_index.symbols.size()).arg(m_index.linkCount).arg(m_shownNodes).arg(m_shownEdges)
-                          .arg(graph.truncated ? tr("  (truncated)") : QString{}));
+                          .arg(graph.truncated ? tr("  (truncated)") : QString{},
+                               m_unsafe ? tr("  ·  ⚠ unsafe limits on") : QString{}));
 }
 
 void DependencyGraphWidget::exportImage()
@@ -645,4 +649,25 @@ void DependencyGraphWidget::highlightPathTo(int symbolId)
         }
     }
     for (const int id : std::as_const(nodes)) m_nodeItems.value(id)->setOpacity(1.0);
+}
+
+// Reads the limits from the settings. Depths above the normal 6 (and node counts above 120) only
+// exist when the user has switched on "Allow deeper graphs (unsafe)".
+void DependencyGraphWidget::applyLimits()
+{
+    const auto value = [this](const QString &key, const QString &fallback) {
+        return m_host.setting ? m_host.setting(key, fallback) : fallback;
+    };
+    const QString flag = value(QStringLiteral("unsafe_deep_graphs"), QStringLiteral("false")).trimmed().toLower();
+    m_unsafe = flag == QLatin1String("true") || flag == QLatin1String("1") || flag == QLatin1String("yes")
+        || flag == QLatin1String("on");
+    m_maxDepth = m_unsafe ? qBound(7, value(QStringLiteral("unsafe_max_depth"), QStringLiteral("12")).toInt(), 50) : 6;
+    m_maxNodes = m_unsafe ? qBound(121, value(QStringLiteral("unsafe_max_nodes"), QStringLiteral("600")).toInt(), 5000) : 120;
+    if (m_depth->count() == m_maxDepth) return;
+    const int current = m_depth->currentData().isValid() ? m_depth->currentData().toInt() : 2;
+    const QSignalBlocker blocker(m_depth);
+    m_depth->clear();
+    for (int depth = 1; depth <= m_maxDepth; ++depth)
+        m_depth->addItem(depth > 6 ? tr("Depth %1  ⚠ unsafe").arg(depth) : tr("Depth %1").arg(depth), depth);
+    m_depth->setCurrentIndex(qMin(current, m_maxDepth) - 1);
 }
