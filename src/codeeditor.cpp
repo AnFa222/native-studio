@@ -4,6 +4,7 @@
 
 #include <QAbstractItemView>
 #include <QCompleter>
+#include "gitlineinfo.h"
 #include <QFile>
 #include <QFileInfo>
 #include <QHelpEvent>
@@ -195,6 +196,7 @@ CodeEditor::CodeEditor(QWidget *parent)
     connect(document(), &QTextDocument::contentsChanged, m_miniMap, &MiniMap::invalidateSoon);
     connect(verticalScrollBar(), &QScrollBar::valueChanged, m_miniMap, qOverload<>(&QWidget::update));
     connect(this, &QPlainTextEdit::selectionChanged, m_miniMap, qOverload<>(&QWidget::update));
+    connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] { if (m_inlineBlame && m_git) viewport()->update(); });
     connect(this, &QPlainTextEdit::cursorPositionChanged, m_miniMap, qOverload<>(&QWidget::update));
     updateLineNumberAreaWidth();
     highlightCurrentLine();
@@ -229,6 +231,12 @@ void CodeEditor::reloadSettings()
     m_bracketMatching = settings.value(QStringLiteral("editor/bracketMatching"), true).toBool();
     m_minimapEnabled = settings.value(QStringLiteral("editor/minimap"), true).toBool();
     m_multiCursor = settings.value(QStringLiteral("editor/multiCursor"), true).toBool();
+    const bool markers = settings.value(QStringLiteral("editor/gitMarkers"), true).toBool();
+    const bool blame = settings.value(QStringLiteral("editor/inlineBlame"), true).toBool();
+    const bool gitChanged = markers != m_gitMarkers || blame != m_inlineBlame;
+    m_gitMarkers = markers;
+    m_inlineBlame = blame;
+    if (gitChanged && !m_filePath.isEmpty()) setFilePath(m_filePath);
     if (!m_multiCursor) clearExtraCursors();
     if (!m_foldingEnabled) unfoldAll();
     if (m_miniMap) {
@@ -402,6 +410,24 @@ void CodeEditor::paintEvent(QPaintEvent *event)
         if (!caret.intersects(event->rect())) continue;
         painter.fillRect(QRect(caret.left(), caret.top(), 2, caret.height()), palette().color(QPalette::Text));
     }
+    if (const QString blame = inlineBlameText(); !blame.isEmpty()) {
+        QTextCursor end = textCursor();
+        end.movePosition(QTextCursor::EndOfBlock);
+        const QRect caret = cursorRect(end);
+        const int left = caret.right() + 28;
+        const int room = viewport()->width() - left - (m_minimapEnabled && m_miniMap ? m_miniMap->width() : 0) - 8;
+        if (room > 60 && caret.intersects(event->rect().adjusted(-4000, 0, 4000, 0))) {
+            QFont small = font();
+            small.setItalic(true);
+            painter.setFont(small);
+            QColor color = m_lineNumberColor;
+            color.setAlpha(190);
+            painter.setPen(color);
+            painter.drawText(QRect(left, caret.top(), room, caret.height()), Qt::AlignVCenter | Qt::AlignLeft,
+                             QFontMetrics(small).elidedText(blame, Qt::ElideRight, room));
+            painter.setFont(font());
+        }
+    }
     for (QTextBlock block = firstVisibleBlock(); block.isValid(); block = block.next()) {
         if (!block.isVisible()) continue;
         const QRectF geometry = blockBoundingGeometry(block).translated(contentOffset());
@@ -462,6 +488,29 @@ void CodeEditor::paintLineNumberArea(QPaintEvent *event)
                 const QPointF arrow[3] = {{4, middle - 5}, {4, middle + 5}, {14, middle}};
                 painter.setRenderHint(QPainter::Antialiasing, true);
                 painter.drawPolygon(arrow, 3);
+                painter.setRenderHint(QPainter::Antialiasing, false);
+            }
+            if (m_gitMarkers && blockNumber < m_diff.states.size()) {
+                const int x = m_lineNumberArea->width() - 4;
+                const int height = static_cast<int>(blockBoundingRect(block).height());
+                const auto state = m_diff.states.at(blockNumber);
+                if (state != LineDiff::LineState::Unchanged) {
+                    painter.fillRect(x, top, 3, height,
+                                     state == LineDiff::LineState::Added ? QColor(QStringLiteral("#3fb950"))
+                                                                         : QColor(QStringLiteral("#4493f8")));
+                }
+            }
+            if (m_gitMarkers && !m_diff.deletedBefore.isEmpty()
+                && (m_diff.deletedBefore.contains(blockNumber)
+                    || (!block.next().isValid() && m_diff.deletedBefore.contains(blockNumber + 1)))) {
+                const int y = m_diff.deletedBefore.contains(blockNumber) ? top
+                                                                          : top + static_cast<int>(blockBoundingRect(block).height());
+                const int x = m_lineNumberArea->width() - 1;
+                painter.setRenderHint(QPainter::Antialiasing, true);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(QColor(QStringLiteral("#f85149")));
+                const QPointF tip[3] = {{x - 6.0, y - 4.0}, {x - 6.0, y + 4.0}, {x - 1.0, y}};
+                painter.drawPolygon(tip, 3);
                 painter.setRenderHint(QPainter::Antialiasing, false);
             }
             painter.setPen(hasError ? QColor(QStringLiteral("#f85149"))
@@ -846,6 +895,45 @@ QString CodeEditor::filePath() const
 void CodeEditor::setFilePath(const QString &path)
 {
     m_filePath = QFileInfo(path).absoluteFilePath();
+    if (!m_git) {
+        m_git = new GitLineInfo(this);
+        m_diffTimer = new QTimer(this);
+        m_diffTimer->setSingleShot(true);
+        m_diffTimer->setInterval(250);
+        connect(m_git, &GitLineInfo::changed, this, [this] { recomputeGitDiff(); });
+        connect(m_diffTimer, &QTimer::timeout, this, [this] { recomputeGitDiff(); });
+        connect(document(), &QTextDocument::contentsChanged, m_diffTimer, qOverload<>(&QTimer::start));
+    }
+    if (m_gitMarkers || m_inlineBlame) m_git->setFile(m_filePath);
+    else m_git->clear();
+}
+
+void CodeEditor::recomputeGitDiff()
+{
+    const LineDiff::Result before = m_diff;
+    if (!m_git || !m_git->hasBase() || !(m_gitMarkers || m_inlineBlame)) {
+        m_diff = {};
+    } else {
+        m_diff = LineDiff::compute(GitLineInfo::splitLines(m_git->baseText()),
+                                   GitLineInfo::splitLines(toPlainText()));
+    }
+    if (before.states != m_diff.states || before.deletedBefore != m_diff.deletedBefore || m_inlineBlame) {
+        m_lineNumberArea->update();
+        viewport()->update();
+    }
+}
+
+QString CodeEditor::inlineBlameText() const
+{
+    if (!m_inlineBlame || !m_git || !m_git->hasBase()) return {};
+    const int line = textCursor().blockNumber();
+    if (line < 0 || line >= m_diff.states.size()) return {};
+    if (m_diff.states.at(line) != LineDiff::LineState::Unchanged) return tr("You, uncommitted changes");
+    const int base = m_diff.baseLine.at(line);
+    const auto &blame = m_git->blame();
+    if (base < 0 || base >= blame.size() || blame.at(base).author.isEmpty()) return {};
+    const auto &entry = blame.at(base);
+    return QStringLiteral("%1, %2 \u2022 %3").arg(entry.author, GitLineInfo::relativeTime(entry.time), entry.summary);
 }
 
 bool CodeEditor::loadFromFile(const QString &path, QString *error)

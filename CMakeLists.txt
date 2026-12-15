@@ -45,6 +45,10 @@ add_library(nativeide_core STATIC
     src/settingsdialog.h
     src/terminalwidget.cpp
     src/projecttasks.cpp
+    src/gitlineinfo.cpp
+    src/gitlineinfo.h
+    src/linediff.cpp
+    src/linediff.h
     src/symbolranges.cpp
     src/symbolranges.h
     src/settingsbackup.cpp

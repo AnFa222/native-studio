@@ -56,6 +56,8 @@ private:
     QSpinBox *m_autoSaveDelay = nullptr;
     QCheckBox *m_insertSpaces = nullptr;
     QCheckBox *m_minimap = nullptr;
+    QCheckBox *m_gitMarkers = nullptr;
+    QCheckBox *m_inlineBlame = nullptr;
     QCheckBox *m_breadcrumbs = nullptr;
     QCheckBox *m_folding = nullptr;
     QCheckBox *m_bracketMatching = nullptr;

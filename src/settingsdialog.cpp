@@ -122,6 +122,10 @@ SettingsDialog::SettingsDialog(LanguageManager *languages, ExtensionManager *ext
     };
     m_insertSpaces = makeCheck(tr("Insert spaces instead of tabs"), "editorInsertSpacesSetting", "editor/insertSpaces", false);
     m_minimap = makeCheck(tr("Show minimap"), "editorMinimapSetting", "editor/minimap", true);
+    m_gitMarkers = makeCheck(tr("Show Git change markers in the gutter"), "editorGitMarkersSetting",
+                             "editor/gitMarkers", true);
+    m_inlineBlame = makeCheck(tr("Show Git blame (author and age) for the current line"), "editorInlineBlameSetting",
+                              "editor/inlineBlame", true);
     m_breadcrumbs = makeCheck(tr("Show breadcrumbs (file path and current symbol)"), "editorBreadcrumbsSetting",
                               "editor/breadcrumbs", true);
     m_folding = makeCheck(tr("Enable code folding"), "editorFoldingSetting", "editor/folding", true);
@@ -149,6 +153,8 @@ SettingsDialog::SettingsDialog(LanguageManager *languages, ExtensionManager *ext
     editorForm->addRow(QString{}, m_lineNumbers);
     editorForm->addRow(QString{}, m_insertSpaces);
     editorForm->addRow(QString{}, m_minimap);
+    editorForm->addRow(QString{}, m_gitMarkers);
+    editorForm->addRow(QString{}, m_inlineBlame);
     editorForm->addRow(QString{}, m_breadcrumbs);
     editorForm->addRow(QString{}, m_folding);
     editorForm->addRow(QString{}, m_bracketMatching);
@@ -158,7 +164,7 @@ SettingsDialog::SettingsDialog(LanguageManager *languages, ExtensionManager *ext
     editorLayout->addLayout(editorForm);
     editorLayout->addStretch();
     addPage(tr("Text Editor"), {tr("font"), tr("tab"), tr("wrap"), tr("indent"), tr("bracket"),
-                                 tr("quote"), tr("line number"), tr("autosave"), tr("delay"), tr("minimap"),
+                                 tr("quote"), tr("line number"), tr("autosave"), tr("delay"), tr("minimap"), tr("git"), tr("blame"), tr("gutter"),
                                  tr("breadcrumbs"), tr("fold"), tr("folding"), tr("bracket"),
                                  tr("multi cursor"), tr("spaces"), tr("tabs")}, editorPage);
 
@@ -451,6 +457,8 @@ void SettingsDialog::restoreDefaults()
     m_autoSaveDelay->setValue(1000);
     m_insertSpaces->setChecked(false);
     m_minimap->setChecked(true);
+    m_gitMarkers->setChecked(true);
+    m_inlineBlame->setChecked(true);
     m_breadcrumbs->setChecked(true);
     m_folding->setChecked(true);
     m_bracketMatching->setChecked(true);
@@ -486,6 +494,8 @@ void SettingsDialog::accept()
     settings.setValue(QStringLiteral("editor/autoSaveDelayMs"), m_autoSaveDelay->value());
     settings.setValue(QStringLiteral("editor/insertSpaces"), m_insertSpaces->isChecked());
     settings.setValue(QStringLiteral("editor/minimap"), m_minimap->isChecked());
+    settings.setValue(QStringLiteral("editor/gitMarkers"), m_gitMarkers->isChecked());
+    settings.setValue(QStringLiteral("editor/inlineBlame"), m_inlineBlame->isChecked());
     settings.setValue(QStringLiteral("editor/breadcrumbs"), m_breadcrumbs->isChecked());
     settings.setValue(QStringLiteral("editor/folding"), m_folding->isChecked());
     settings.setValue(QStringLiteral("editor/bracketMatching"), m_bracketMatching->isChecked());

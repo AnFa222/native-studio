@@ -1,3 +1,5 @@
+#include "gitlineinfo.h"
+#include "linediff.h"
 #include "codeeditor.h"
 #include "extensionmanager.h"
 #include "extensionmanagerdialog.h"
@@ -193,6 +195,9 @@ private slots:
     void settingsDialogExposesNewFeatures();
     void editorAreaViewReopensInEditorArea();
     void dependencyMatchingIsCallAndImportAware();
+    void lineDiffMarksAddedModifiedDeleted();
+    void blameParsingAndRelativeTime();
+    void editorShowsGitMarkersAndBlame();
     void extensionManifestCanRequireNewerHost();
     void symbolRangesFindBodies();
     void dependencyAnalyzerLinksSymbols();
@@ -3134,6 +3139,125 @@ void EditorTests::extensionManifestCanRequireNewerHost()
     future.write(QJsonDocument(manifest).toJson());
     future.close();
     QVERIFY2(window.extensionManager()->importExtension(manifestPath, &error, &restart), qPrintable(error));
+}
+
+void EditorTests::lineDiffMarksAddedModifiedDeleted()
+{
+    using LineDiff::LineState;
+    const auto lines = [](const char *text) { return GitLineInfo::splitLines(QString::fromLatin1(text)); };
+    const QStringList base = lines("a\nb\nc\nd\ne\n");
+    // identical
+    auto same = LineDiff::compute(base, base);
+    QVERIFY(same.deletedBefore.isEmpty());
+    QCOMPARE(same.states, (QVector<LineState>(5, LineState::Unchanged)));
+    QCOMPARE(same.baseLine, (QVector<int>{0, 1, 2, 3, 4}));
+    // b changed, f appended, d deleted
+    auto r = LineDiff::compute(base, lines("a\nB\nc\ne\nf\n"));
+    QCOMPARE(r.states, (QVector<LineState>{LineState::Unchanged, LineState::Modified, LineState::Unchanged,
+                                           LineState::Unchanged, LineState::Added}));
+    QCOMPARE(r.baseLine, (QVector<int>{0, -1, 2, 4, -1}));
+    QVERIFY(r.deletedBefore.contains(3));                  // "d" vanished before "e"
+    // inserted in the middle
+    r = LineDiff::compute(base, lines("a\nb\nx\ny\nc\nd\ne\n"));
+    QCOMPARE(r.states.at(2), LineState::Added);
+    QCOMPARE(r.states.at(3), LineState::Added);
+    QCOMPARE(r.states.at(4), LineState::Unchanged);
+    QVERIFY(r.deletedBefore.isEmpty());
+    // everything removed / file emptied at the end / a block replaced by fewer lines
+    r = LineDiff::compute(base, {});
+    QVERIFY(r.states.isEmpty() && r.deletedBefore.contains(0));
+    r = LineDiff::compute(base, lines("a\nb\n"));
+    QVERIFY(r.deletedBefore.contains(2));
+    r = LineDiff::compute(base, lines("a\nX\ne\n"));
+    QCOMPARE(r.states.at(1), LineState::Modified);
+    QVERIFY(r.deletedBefore.contains(2));
+    // new file
+    r = LineDiff::compute({}, lines("x\ny\n"));
+    QCOMPARE(r.states, (QVector<LineState>(2, LineState::Added)));
+}
+
+void EditorTests::blameParsingAndRelativeTime()
+{
+    const QByteArray porcelain =
+        "1111111111111111111111111111111111111111 1 1 2\n"
+        "author Ada Lovelace\nauthor-mail <a@x>\nauthor-time 1700000000\nsummary First engine\nfilename f.txt\n\tline one\n"
+        "1111111111111111111111111111111111111111 2 2\n\tline two\n"
+        "2222222222222222222222222222222222222222 3 3 1\n"
+        "author Grace Hopper\nauthor-time 1700100000\nsummary Add compiler\nfilename f.txt\n\tline three\n";
+    const auto blame = GitLineInfo::parseBlame(porcelain);
+    QCOMPARE(blame.size(), 3);
+    QCOMPARE(blame.at(0).author, QStringLiteral("Ada Lovelace"));
+    QCOMPARE(blame.at(1).author, QStringLiteral("Ada Lovelace"));      // repeated commit reuses its details
+    QCOMPARE(blame.at(1).summary, QStringLiteral("First engine"));
+    QCOMPARE(blame.at(2).author, QStringLiteral("Grace Hopper"));
+    QCOMPARE(blame.at(2).commit, QStringLiteral("22222222"));
+    const QDateTime now = QDateTime::fromSecsSinceEpoch(1'800'000'000);
+    QCOMPARE(GitLineInfo::relativeTime(now.addSecs(-10), now), QStringLiteral("just now"));
+    QCOMPARE(GitLineInfo::relativeTime(now.addSecs(-3600), now), QStringLiteral("1 hour ago"));
+    QCOMPARE(GitLineInfo::relativeTime(now.addDays(-3), now), QStringLiteral("3 days ago"));
+    QCOMPARE(GitLineInfo::relativeTime(now.addDays(-400), now), QStringLiteral("1 year ago"));
+}
+
+void EditorTests::editorShowsGitMarkersAndBlame()
+{
+    if (QStandardPaths::findExecutable(QStringLiteral("git")).isEmpty()) QSKIP("git is not installed");
+    ApplicationSettingsGuard applicationSettings;
+    QTemporaryDir repo;
+    QVERIFY(repo.isValid());
+    const auto git = [&repo](const QStringList &arguments) {
+        QProcess process;
+        process.setWorkingDirectory(repo.path());
+        process.start(QStringLiteral("git"), arguments);
+        return process.waitForFinished(20000) && process.exitCode() == 0;
+    };
+    QVERIFY(git({"init", "-q"}));
+    QVERIFY(git({"config", "user.name", "Test Author"}));
+    QVERIFY(git({"config", "user.email", "t@example.com"}));
+    QVERIFY(git({"config", "core.autocrlf", "false"}));
+    const QString file = repo.filePath(QStringLiteral("sample.txt"));
+    {
+        QFile out(file);
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        out.write("one\ntwo\nthree\nfour\n");
+    }
+    QVERIFY(git({"add", "sample.txt"}));
+    QVERIFY(git({"commit", "-q", "-m", "Initial lines"}));
+
+    CodeEditor editor;
+    editor.resize(600, 300);
+    editor.show();
+    QVERIFY(editor.loadFromFile(file));
+    // Committed text: nothing marked, and blame names the author on the cursor line.
+    QTRY_VERIFY_WITH_TIMEOUT(editor.inlineBlameText().contains(QStringLiteral("Test Author")), 30000);
+    QVERIFY(editor.inlineBlameText().contains(QStringLiteral("Initial lines")));
+    QVERIFY(editor.gitDiff().deletedBefore.isEmpty());
+    // Edit: change line 2, add a line at the end.
+    editor.setPlainText(QStringLiteral("one\nTWO\nthree\nfour\nfive"));
+    QTRY_VERIFY_WITH_TIMEOUT(editor.gitDiff().states.size() == 5
+                             && editor.gitDiff().states.at(1) == LineDiff::LineState::Modified, 3000);
+    QCOMPARE(editor.gitDiff().states.at(4), LineDiff::LineState::Added);
+    QTextCursor cursor(editor.document()->findBlockByNumber(1));
+    editor.setTextCursor(cursor);
+    QVERIFY(editor.inlineBlameText().contains(QStringLiteral("uncommitted")));
+    // The gutter and viewport paint without trouble with markers present.
+    QVERIFY(!editor.grab().isNull());
+    // Setting off: no markers and no blame.
+    QSettings().setValue(QStringLiteral("editor/gitMarkers"), false);
+    QSettings().setValue(QStringLiteral("editor/inlineBlame"), false);
+    editor.reloadSettings();
+    QTRY_VERIFY_WITH_TIMEOUT(editor.gitDiff().states.isEmpty(), 3000);
+    QVERIFY(editor.inlineBlameText().isEmpty());
+    // A file outside any repository is simply unmarked.
+    QTemporaryDir plain;
+    QFile other(plain.filePath(QStringLiteral("x.txt")));
+    QVERIFY(other.open(QIODevice::WriteOnly));
+    other.write("x\n");
+    other.close();
+    QSettings().setValue(QStringLiteral("editor/gitMarkers"), true);
+    editor.reloadSettings();
+    QVERIFY(editor.loadFromFile(other.fileName()));
+    QTest::qWait(600);
+    QVERIFY(editor.gitDiff().states.isEmpty());
 }
 
 void EditorTests::editorAreaViewReopensInEditorArea()

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "linediff.h"
 #include "languageplugin.h"
 
 #include <QColor>
@@ -17,6 +18,7 @@ class QMouseEvent;
 class QPaintEvent;
 class QResizeEvent;
 class QStringListModel;
+class GitLineInfo;
 class QSyntaxHighlighter;
 class QWidget;
 
@@ -32,6 +34,10 @@ public:
 
     [[nodiscard]] QString filePath() const;
     void setFilePath(const QString &path);
+    // Git: gutter markers (added / modified / deleted lines vs HEAD) and the author of the current line.
+    [[nodiscard]] const LineDiff::Result &gitDiff() const { return m_diff; }
+    [[nodiscard]] QString inlineBlameText() const;       // blame text for the cursor line, empty if none
+    [[nodiscard]] bool gitMarkersEnabled() const { return m_gitMarkers; }
     [[nodiscard]] bool loadFromFile(const QString &path, QString *error = nullptr);
     [[nodiscard]] bool saveToFile(const QString &path = {}, QString *error = nullptr);
     void setSyntaxHighlighter(QSyntaxHighlighter *highlighter);
@@ -135,7 +141,13 @@ private:
     void layoutMiniMap();
     friend class MiniMap;
 
+    void recomputeGitDiff();
     QString m_filePath;
+    GitLineInfo *m_git = nullptr;
+    LineDiff::Result m_diff;
+    QTimer *m_diffTimer = nullptr;
+    bool m_gitMarkers = true;
+    bool m_inlineBlame = true;
     QSyntaxHighlighter *m_highlighter = nullptr;
     QWidget *m_lineNumberArea = nullptr;
     QCompleter *m_completer = nullptr;
