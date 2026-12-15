@@ -270,7 +270,7 @@ QList<ExtensionStoreDialog::CatalogEntry> ExtensionStoreDialog::parseCatalog(
 {
     QList<CatalogEntry> catalog;
     for (const QJsonValue &value : index.value(QStringLiteral("extensions")).toArray()) {
-        const QJsonObject object = value.toObject();
+        const QJsonObject object = ReleaseCatalog::resolveVersion(value.toObject());
         CatalogEntry entry;
         entry.id = object.value(QStringLiteral("id")).toString().trimmed();
         entry.name = object.value(QStringLiteral("name")).toString().trimmed();

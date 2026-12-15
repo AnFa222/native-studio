@@ -146,6 +146,12 @@ private:
 };
 }
 
+static QString resolveVersionFile(const QJsonObject &entry, const QString &host,
+                                  const std::function<QString(const QJsonObject &)> &fileOf)
+{
+    return fileOf(ReleaseCatalog::resolveVersion(entry, host));
+}
+
 class EditorTests final : public QObject
 {
     Q_OBJECT
@@ -195,6 +201,7 @@ private slots:
     void settingsDialogExposesNewFeatures();
     void editorAreaViewReopensInEditorArea();
     void dependencyMatchingIsCallAndImportAware();
+    void releaseIndexKeepsHistoryForOlderHosts();
     void formattingOnSaveKeepsCursorAndScroll();
     void sessionIsSavedAsFileAndWhileWorking();
     void lineDiffMarksAddedModifiedDeleted();
@@ -3386,6 +3393,49 @@ void EditorTests::gitDecorationsCanBeToggledFromViewMenu()
     QVERIFY(!editor->gitMarkersEnabled());
     markers->trigger();
     QVERIFY(editor->gitMarkersEnabled());
+}
+
+void EditorTests::releaseIndexKeepsHistoryForOlderHosts()
+{
+    const QString platform = ReleaseCatalog::platformKey();
+    const auto binary = [&platform](const char *file) {
+        return QJsonObject{{platform, QJsonObject{{"file", QString::fromLatin1(file)}, {"sha256", QString(64, QLatin1Char('a'))},
+                                                  {"installAs", QStringLiteral("language_x.dll")}}}};
+    };
+    QJsonObject entry{{"id", "dev.x"}, {"name", "X"}, {"version", "3.0.0"}, {"minHostVersion", "0.30.0"},
+                      {"binaries", binary("language_x.dll")},
+                      {"history", QJsonArray{QJsonObject{{"version", "2.0.0"}, {"minHostVersion", "0.20.0"}, {"binaries", binary("x-2.0.0.dll")}},
+                                             QJsonObject{{"version", "2.5.0"}, {"minHostVersion", "0.25.0"}, {"binaries", binary("x-2.5.0.dll")}},
+                                             QJsonObject{{"version", "1.0.0"}, {"binaries", binary("x-1.0.0.dll")}}}}};
+    const auto fileOf = [&platform](const QJsonObject &resolved) {
+        return resolved.value(QStringLiteral("binaries")).toObject().value(platform).toObject().value(QStringLiteral("file")).toString();
+    };
+    // New enough host: the newest. Older hosts: the newest version they can run. Very old: no minimum at all.
+    QCOMPARE(resolveVersionFile(entry, QStringLiteral("0.30.0"), fileOf), QStringLiteral("language_x.dll"));
+    QCOMPARE(resolveVersionFile(entry, QStringLiteral("0.26.1"), fileOf), QStringLiteral("x-2.5.0.dll"));
+    QCOMPARE(resolveVersionFile(entry, QStringLiteral("0.20.0"), fileOf), QStringLiteral("x-2.0.0.dll"));
+    QCOMPARE(resolveVersionFile(entry, QStringLiteral("0.1.0"), fileOf), QStringLiteral("x-1.0.0.dll"));
+    QCOMPARE(ReleaseCatalog::resolveVersion(entry, QStringLiteral("0.26.1")).value(QStringLiteral("version")).toString(),
+             QStringLiteral("2.5.0"));
+    QVERIFY(!ReleaseCatalog::resolveVersion(entry, QStringLiteral("0.26.1")).contains(QStringLiteral("history")));
+    // Nothing fits (no history): the entry itself, so the store can say "Needs Native Studio X".
+    QJsonObject lonely = entry;
+    lonely.remove(QStringLiteral("history"));
+    QCOMPARE(fileOf(ReleaseCatalog::resolveVersion(lonely, QStringLiteral("0.1.0"))), QStringLiteral("language_x.dll"));
+    // installAs lets a versioned release file install under the plain plugin name.
+    ReleaseCatalog::ReleaseInfo release;
+    release.tag = QStringLiteral("plugins-v2");
+    release.assetUrls.insert(QStringLiteral("x-2.5.0.dll"), QStringLiteral("https://example.invalid/x"));
+    const auto asset = ReleaseCatalog::platformAsset(
+        ReleaseCatalog::resolveVersion(entry, QStringLiteral("0.26.1")).value(QStringLiteral("binaries")).toObject(), release);
+    QVERIFY(asset.isValid());
+    QCOMPARE(asset.installAs, QStringLiteral("language_x.dll"));
+    // The update checker offers the version this host can run, not one it cannot.
+    const QJsonObject index{{"plugins", QJsonArray{QJsonObject{{"id", "dev.x"}, {"name", "X"}, {"version", "3.0.0"},
+        {"minHostVersion", "999.0.0"}, {"binaries", binary("language_x-windows.dll")},
+        {"history", QJsonArray{QJsonObject{{"version", "2.0.0"}, {"binaries", binary("x-2.0.0.dll")}}}}}}}};
+    QVERIFY(UpdateChecker::comparePlugins(index, {QStringLiteral("language_x.dll")}, {QStringLiteral("2.0.0")}).plugins.isEmpty());
+    QCOMPARE(UpdateChecker::comparePlugins(index, {QStringLiteral("language_x.dll")}, {QStringLiteral("1.0.0")}).plugins.size(), 1);
 }
 
 void EditorTests::editorAreaViewReopensInEditorArea()

@@ -242,7 +242,7 @@ void PluginManagerDialog::refreshCatalog()
             indexReply->deleteLater();
             m_remotePlugins.clear();
             for (const auto &value : index.value(QStringLiteral("plugins")).toArray()) {
-                const auto object = value.toObject();
+                const auto object = ReleaseCatalog::resolveVersion(value.toObject());
                 const auto binary = ReleaseCatalog::platformAsset(
                     object.value(QStringLiteral("binaries")).toObject(), release);
                 if (!binary.isValid()) continue;
@@ -251,10 +251,10 @@ void PluginManagerDialog::refreshCatalog()
                     extensions.push_back(extension.toString());
                 // Release files carry a platform suffix (language_cpp-windows.dll); the installed
                 // plugin uses the plain name (language_cpp.dll) so both resolve to the same row.
-                QString installedName = binary.file;
+                QString installedName = binary.installAs.isEmpty() ? binary.file : binary.installAs;
                 static const QRegularExpression platformSuffix(
                     QStringLiteral("-(windows|linux|macos)(?=\\.[^.]+$)"));
-                installedName.remove(platformSuffix);
+                if (binary.installAs.isEmpty()) installedName.remove(platformSuffix);
                 m_remotePlugins.push_back({installedName,
                     object.value(QStringLiteral("name")).toString(),
                     object.value(QStringLiteral("description")).toString(),

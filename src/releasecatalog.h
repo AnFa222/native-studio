@@ -53,6 +53,7 @@ struct PlatformAsset
     QString file;
     QString sha256;
     QString url;
+    QString installAs;     // plain file name to install under, when the release file name differs
     [[nodiscard]] bool isValid() const { return !file.isEmpty() && !url.isEmpty(); }
 };
 
@@ -66,6 +67,15 @@ void applyHeaders(QNetworkRequest &request);
 // Resolves {"windows": {"file": "...", "sha256": "..."}, ...} for this platform. A checksum
 // is mandatory; entries without one are rejected.
 [[nodiscard]] PlatformAsset platformAsset(const QJsonObject &binaries, const ReleaseInfo &release);
+
+// This build's version, for comparing with an entry's "minHostVersion".
+[[nodiscard]] QString hostVersion();
+
+// An index entry describes the newest version and may carry a "history" array of older versions, each
+// with its own "version", "minHostVersion", "binaries" and "manifest". Returns the entry as it should be
+// installed by a host of this version: the newest version whose minHostVersion this host satisfies
+// (an empty minHostVersion fits every host), or the newest one when none fits.
+[[nodiscard]] QJsonObject resolveVersion(const QJsonObject &entry, const QString &host = hostVersion());
 
 [[nodiscard]] bool sha256Matches(const QByteArray &data, const QString &expectedHex);
 

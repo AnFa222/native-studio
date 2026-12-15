@@ -27,12 +27,15 @@ UpdateSummary UpdateChecker::comparePlugins(const QJsonObject &index, const QStr
     UpdateSummary summary;
     static const QRegularExpression platformSuffix(QStringLiteral("-(windows|linux|macos)(?=\\.[^.]+$)"));
     for (const auto &value : index.value(QStringLiteral("plugins")).toArray()) {
-        const auto object = value.toObject();
+        const auto object = ReleaseCatalog::resolveVersion(value.toObject());
         const auto binaries = object.value(QStringLiteral("binaries")).toObject();
         const auto platform = binaries.value(ReleaseCatalog::platformKey()).toObject();
-        QString file = platform.value(QStringLiteral("file")).toString();
+        QString file = platform.value(QStringLiteral("installAs")).toString();
+        if (file.isEmpty()) {
+            file = platform.value(QStringLiteral("file")).toString();
+            file.remove(platformSuffix);
+        }
         if (file.isEmpty()) continue;
-        file.remove(platformSuffix);
         for (int i = 0; i < installedFileNames.size(); ++i) {
             if (installedFileNames.at(i).compare(file, Qt::CaseInsensitive) != 0) continue;
             const QString latest = object.value(QStringLiteral("version")).toString();
@@ -49,7 +52,7 @@ UpdateSummary UpdateChecker::compareExtensions(const QJsonObject &index, const Q
 {
     UpdateSummary summary;
     for (const auto &value : index.value(QStringLiteral("extensions")).toArray()) {
-        const auto object = value.toObject();
+        const auto object = ReleaseCatalog::resolveVersion(value.toObject());
         const QString id = object.value(QStringLiteral("id")).toString();
         const int at = static_cast<int>(installedIds.indexOf(id));
         if (at < 0) continue;
