@@ -63,6 +63,14 @@ ExtensionManagerDialog::ExtensionManagerDialog(ExtensionManager *manager, QWidge
     m_details->setObjectName(QStringLiteral("extensionDetails"));
     m_details->setWordWrap(true);
     layout->addWidget(m_details);
+    m_permissionsLink = ExtensionManager::createPermissionsLink(this);
+    layout->addWidget(m_permissionsLink);
+    connect(m_permissionsLink, &QPushButton::clicked, this, [this] {
+        const QString id = selectedId();
+        const auto extensions = m_manager ? m_manager->installedExtensions() : QList<NativeExtensionInfo>{};
+        for (const auto &item : extensions)
+            if (item.id == id) ExtensionManager::showPermissionsDialog(this, item.name, item.permissions);
+    });
 
     auto *actions = new QHBoxLayout;
     auto *import = new QPushButton(tr("Import Manifest…"), this);
@@ -161,19 +169,17 @@ void ExtensionManagerDialog::updateSelection()
     m_remove->setEnabled(selected && !found->bundled && !found->pendingRestart);
     if (!selected) {
         m_details->clear();
+        m_permissionsLink->hide();
         return;
     }
     m_toggle->setText(found->enabled ? tr("Disable") : tr("Enable"));
     const QString policy = found->bundled
         ? tr("\nBundled extension: it can be disabled, but not removed.") : QString{};
-    const QString permissions = found->permissions.isEmpty()
-        ? tr("None") : ExtensionManager::describePermissions(found->permissions).join(QStringLiteral("\n  • "));
-    m_details->setText(tr("%1%2%3\nPermissions:%4\nManifest: %5")
+    m_details->setText(tr("%1%2%3\nManifest: %4")
         .arg(found->description,
-             found->author.isEmpty() ? QString{} : tr(" — %1").arg(found->author),
-             policy, found->permissions.isEmpty() ? QStringLiteral(" ") + permissions
-                                                   : QStringLiteral("\n  • ") + permissions,
-             QDir::toNativeSeparators(found->manifestPath)));
+             found->author.isEmpty() ? QString{} : tr(" \u2014 %1").arg(found->author),
+             policy, QDir::toNativeSeparators(found->manifestPath)));
+    m_permissionsLink->show();
 }
 
 void ExtensionManagerDialog::importManifest()

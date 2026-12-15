@@ -59,6 +59,7 @@ private:
     QLineEdit *m_search = nullptr;
     QTableWidget *m_table = nullptr;
     QLabel *m_details = nullptr;
+    QPushButton *m_permissionsLink = nullptr;
     QLabel *m_status = nullptr;
     QPushButton *m_install = nullptr;
     QPushButton *m_refresh = nullptr;

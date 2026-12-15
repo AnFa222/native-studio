@@ -68,6 +68,9 @@ public:
     [[nodiscard]] static QString describePermission(const QString &permission);
     // One line per permission: "Plain description (permission.id)".
     [[nodiscard]] static QStringList describePermissions(const QStringList &permissions);
+    // A link-style button that opens a popup listing what an extension may do (kept out of the details text).
+    [[nodiscard]] static class QPushButton *createPermissionsLink(class QWidget *parent);
+    static void showPermissionsDialog(class QWidget *parent, const QString &extensionName, const QStringList &permissions);
     int loadExtensions(const QString &directory, bool bundled = false);
     int loadDefaultExtensions();
     void loadDefaultExtensionsAsync();
