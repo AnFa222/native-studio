@@ -38,6 +38,8 @@ add_library(nativeide_core STATIC
     src/projectsearchwidget.cpp
     src/projectsearchwidget.h
     src/quickopendialog.cpp
+    src/releasecatalog.cpp
+    src/releasecatalog.h
     src/quickopendialog.h
     src/settingsdialog.cpp
     src/settingsdialog.h

@@ -6,8 +6,12 @@
 #include <QFileInfo>
 #include <QHelpEvent>
 #include <QKeyEvent>
+#include <QMouseEvent>
+#include <QStringConverter>
+#include <QTextBlockUserData>
 #include <QPainter>
 #include <QResizeEvent>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSettings>
 #include <QStringListModel>
@@ -37,6 +41,10 @@ bool isClosingCharacter(const QChar character)
         || character == QLatin1Char('"') || character == QLatin1Char('`');
 }
 
+class BreakpointData final : public QTextBlockUserData
+{
+};
+
 class LineNumberArea final : public QWidget
 {
 public:
@@ -44,6 +52,8 @@ public:
         : QWidget(editor), m_editor(editor)
     {
         setObjectName(QStringLiteral("lineNumberArea"));
+        setCursor(Qt::PointingHandCursor);
+        setToolTip(QObject::tr("Click to toggle a breakpoint"));
     }
 
     [[nodiscard]] QSize sizeHint() const override
@@ -55,6 +65,16 @@ protected:
     void paintEvent(QPaintEvent *event) override
     {
         m_editor->paintLineNumberArea(event);
+    }
+
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::LeftButton) {
+            m_editor->handleGutterClick(qRound(event->position().y()));
+            event->accept();
+        } else {
+            QWidget::mousePressEvent(event);
+        }
     }
 
 private:
@@ -107,7 +127,7 @@ int CodeEditor::lineNumberAreaWidth() const
     if (!m_showLineNumbers) return 0;
     int digits = 1;
     for (int lines = qMax(1, blockCount()); lines >= 10; lines /= 10) ++digits;
-    return 18 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
+    return 28 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
 }
 
 void CodeEditor::reloadSettings()
@@ -120,6 +140,7 @@ void CodeEditor::reloadSettings()
                                    32));
     setFont(editorFont);
     m_tabSize = qBound(1, settings.value(QStringLiteral("editor/tabSize"), 4).toInt(), 16);
+    m_insertSpaces = settings.value(QStringLiteral("editor/insertSpaces"), false).toBool();
     setTabStopDistance(fontMetrics().horizontalAdvance(QLatin1Char(' ')) * m_tabSize);
     setLineWrapMode(settings.value(QStringLiteral("editor/wordWrap"), false).toBool()
         ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
@@ -184,6 +205,67 @@ void CodeEditor::refreshExtraSelections()
     selection.cursor.clearSelection();
     selections.push_back(selection);
 
+    if (m_executionLine > 0) {
+        const QTextBlock executing = document()->findBlockByNumber(m_executionLine - 1);
+        if (executing.isValid()) {
+            QTextEdit::ExtraSelection executionSelection;
+            executionSelection.format.setBackground(QColor(245, 197, 66, 60));
+            executionSelection.format.setProperty(QTextFormat::FullWidthSelection, true);
+            executionSelection.cursor = QTextCursor(executing);
+            selections.push_back(executionSelection);
+        }
+    }
+
+    // Highlight the bracket pair next to the cursor.
+    {
+        const QTextDocument *doc = document();
+        const int cursorPosition = textCursor().position();
+        const auto bracketKind = [](QChar ch, bool &opening) -> QChar {
+            switch (ch.unicode()) {
+            case '(': opening = true; return QLatin1Char(')');
+            case '[': opening = true; return QLatin1Char(']');
+            case '{': opening = true; return QLatin1Char('}');
+            case ')': opening = false; return QLatin1Char('(');
+            case ']': opening = false; return QLatin1Char('[');
+            case '}': opening = false; return QLatin1Char('{');
+            default: return {};
+            }
+        };
+        for (const int position : {cursorPosition, cursorPosition - 1}) {
+            if (position < 0 || position >= doc->characterCount() - 1) continue;
+            const QChar here = doc->characterAt(position);
+            bool opening = false;
+            const QChar partner = bracketKind(here, opening);
+            if (partner.isNull()) continue;
+            int depth = 0;
+            int found = -1;
+            const int step = opening ? 1 : -1;
+            const int limit = 20000;
+            for (int index = position, travelled = 0;
+                 index >= 0 && index < doc->characterCount() - 1 && travelled < limit;
+                 index += step, ++travelled) {
+                const QChar ch = doc->characterAt(index);
+                if (ch == here) {
+                    ++depth;
+                } else if (ch == partner && --depth == 0) {
+                    found = index;
+                    break;
+                }
+            }
+            QColor color(found >= 0 ? QColor(109, 147, 255, 80) : QColor(248, 81, 73, 90));
+            for (const int mark : {position, found}) {
+                if (mark < 0) continue;
+                QTextEdit::ExtraSelection bracketSelection;
+                bracketSelection.format.setBackground(color);
+                bracketSelection.cursor = QTextCursor(document());
+                bracketSelection.cursor.setPosition(mark);
+                bracketSelection.cursor.setPosition(mark + 1, QTextCursor::KeepAnchor);
+                selections.push_back(bracketSelection);
+            }
+            break;
+        }
+    }
+
     for (const auto &problem : m_diagnostics) {
         const QTextBlock block = document()->findBlockByNumber(problem.line);
         if (!block.isValid()) continue;
@@ -225,6 +307,24 @@ void CodeEditor::paintLineNumberArea(QPaintEvent *event)
                 if (problem.line != blockNumber) continue;
                 hasError |= problem.severity == DiagnosticSeverity::Error;
                 hasWarning |= problem.severity == DiagnosticSeverity::Warning;
+            }
+            if (block.userData()) {
+                painter.setRenderHint(QPainter::Antialiasing, true);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(QColor(QStringLiteral("#e5484d")));
+                const int size = qMin(11, fontMetrics().height() - 4);
+                painter.drawEllipse(QRectF(5, top + (fontMetrics().height() - size) / 2.0,
+                                           size, size));
+                painter.setRenderHint(QPainter::Antialiasing, false);
+            }
+            if (m_executionLine == blockNumber + 1) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(QColor(QStringLiteral("#f5c542")));
+                const qreal middle = top + fontMetrics().height() / 2.0;
+                const QPointF arrow[3] = {{4, middle - 5}, {4, middle + 5}, {14, middle}};
+                painter.setRenderHint(QPainter::Antialiasing, true);
+                painter.drawPolygon(arrow, 3);
+                painter.setRenderHint(QPainter::Antialiasing, false);
             }
             painter.setPen(hasError ? QColor(QStringLiteral("#f85149"))
                            : hasWarning ? QColor(QStringLiteral("#d29922"))
@@ -448,6 +548,15 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
         event->accept();
         return;
     }
+    if (m_insertSpaces && event->key() == Qt::Key_Tab && event->modifiers() == Qt::NoModifier
+        && !textCursor().hasSelection()) {
+        QTextCursor cursor = textCursor();
+        const int column = cursor.positionInBlock();
+        cursor.insertText(QString(m_tabSize - column % m_tabSize, QLatin1Char(' ')));
+        setTextCursor(cursor);
+        event->accept();
+        return;
+    }
     if (event->key() == Qt::Key_Space && event->modifiers().testFlag(Qt::ControlModifier)) {
         m_completionDismissed = false;
         updateCompletionCandidate();
@@ -572,18 +681,34 @@ void CodeEditor::setFilePath(const QString &path)
 bool CodeEditor::loadFromFile(const QString &path, QString *error)
 {
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    if (!file.open(QIODevice::ReadOnly)) {
         if (error) {
             *error = file.errorString();
         }
         return false;
     }
 
-    QTextStream stream(&file);
-    stream.setEncoding(QStringConverter::Utf8);
-    setPlainText(stream.readAll());
+    const QByteArray bytes = file.readAll();
+    TextEncoding encoding = TextEncoding::Utf8;
+    QString text;
+    if (bytes.startsWith("\xEF\xBB\xBF")) {
+        encoding = TextEncoding::Utf8Bom;
+        text = QString::fromUtf8(bytes.mid(3));
+    } else if (bytes.startsWith("\xFF\xFE")) {
+        encoding = TextEncoding::Utf16Le;
+        QStringDecoder decoder(QStringConverter::Utf16LE);
+        text = decoder(bytes.mid(2));
+    } else {
+        text = QString::fromUtf8(bytes);
+    }
+    m_encoding = encoding;
+    m_lineEnding = text.contains(QStringLiteral("\r\n")) ? LineEnding::CrLf
+                 : text.contains(QLatin1Char('\n')) ? LineEnding::Lf : m_lineEnding;
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    setPlainText(text);
     setFilePath(path);
     document()->setModified(false);
+    emit documentFormatChanged();
     return true;
 }
 
@@ -598,18 +723,24 @@ bool CodeEditor::saveToFile(const QString &path, QString *error)
     }
 
     QSaveFile file(destination);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    if (!file.open(QIODevice::WriteOnly)) {
         if (error) {
             *error = file.errorString();
         }
         return false;
     }
 
-    QTextStream stream(&file);
-    stream.setEncoding(QStringConverter::Utf8);
-    stream << toPlainText();
-    stream.flush();
-    if (!file.commit()) {
+    QString text = toPlainText();
+    if (m_lineEnding == LineEnding::CrLf) text.replace(QLatin1Char('\n'), QStringLiteral("\r\n"));
+    QByteArray bytes;
+    if (m_encoding == TextEncoding::Utf16Le) {
+        QStringEncoder encoder(QStringConverter::Utf16LE, QStringConverter::Flag::WriteBom);
+        bytes = encoder(text);
+    } else {
+        if (m_encoding == TextEncoding::Utf8Bom) bytes.append("\xEF\xBB\xBF");
+        bytes.append(text.toUtf8());
+    }
+    if (file.write(bytes) != bytes.size() || !file.commit()) {
         if (error) {
             *error = file.errorString();
         }
@@ -619,6 +750,118 @@ bool CodeEditor::saveToFile(const QString &path, QString *error)
     setFilePath(destination);
     document()->setModified(false);
     return true;
+}
+
+void CodeEditor::setLineEnding(LineEnding ending)
+{
+    if (m_lineEnding == ending) return;
+    m_lineEnding = ending;
+    document()->setModified(true);
+    emit documentFormatChanged();
+}
+
+void CodeEditor::setTextEncoding(TextEncoding encoding)
+{
+    if (m_encoding == encoding) return;
+    m_encoding = encoding;
+    document()->setModified(true);
+    emit documentFormatChanged();
+}
+
+void CodeEditor::setIndentation(bool insertSpaces, int size)
+{
+    m_insertSpaces = insertSpaces;
+    m_tabSize = qBound(1, size, 16);
+    setTabStopDistance(fontMetrics().horizontalAdvance(QLatin1Char(' ')) * m_tabSize);
+    emit documentFormatChanged();
+}
+
+void CodeEditor::toggleBreakpoint(int line)
+{
+    const QTextBlock block = document()->findBlockByNumber(line - 1);
+    if (!block.isValid()) return;
+    setBreakpoint(line, block.userData() == nullptr);
+}
+
+void CodeEditor::setBreakpoint(int line, bool enabled)
+{
+    QTextBlock block = document()->findBlockByNumber(line - 1);
+    if (!block.isValid() || (block.userData() != nullptr) == enabled) return;
+    block.setUserData(enabled ? new BreakpointData : nullptr);
+    m_lineNumberArea->update();
+    emit breakpointsChanged();
+}
+
+QList<int> CodeEditor::breakpoints() const
+{
+    QList<int> lines;
+    for (QTextBlock block = document()->begin(); block.isValid(); block = block.next())
+        if (block.userData()) lines.push_back(block.blockNumber() + 1);
+    return lines;
+}
+
+void CodeEditor::setExecutionLine(int line)
+{
+    if (m_executionLine == line) return;
+    m_executionLine = qMax(0, line);
+    refreshExtraSelections();
+    m_lineNumberArea->update();
+    if (m_executionLine > 0) {
+        QTextCursor cursor(document()->findBlockByNumber(m_executionLine - 1));
+        if (!cursor.isNull()) {
+            setTextCursor(cursor);
+            centerCursor();
+        }
+    }
+}
+
+int CodeEditor::executionLine() const
+{
+    return m_executionLine;
+}
+
+void CodeEditor::handleGutterClick(int y)
+{
+    const QTextCursor cursor = cursorForPosition(QPoint(0, qMax(0, y)));
+    toggleBreakpoint(cursor.blockNumber() + 1);
+}
+
+QString CodeEditor::wordAtPosition(const QPoint &viewportPosition) const
+{
+    QTextCursor cursor = cursorForPosition(viewportPosition);
+    cursor.select(QTextCursor::WordUnderCursor);
+    const QString word = cursor.selectedText();
+    static const QRegularExpression identifier(QStringLiteral(R"(^[A-Za-z_][A-Za-z0-9_]*$)"));
+    return identifier.match(word).hasMatch() ? word : QString{};
+}
+
+void CodeEditor::requestDefinitionAtCursor()
+{
+    QTextCursor cursor = textCursor();
+    if (!cursor.hasSelection()) cursor.select(QTextCursor::WordUnderCursor);
+    const QString word = cursor.selectedText().trimmed();
+    if (!word.isEmpty()) emit definitionRequested(word);
+}
+
+void CodeEditor::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton && event->modifiers().testFlag(Qt::ControlModifier)) {
+        const QString word = wordAtPosition(event->position().toPoint());
+        if (!word.isEmpty()) {
+            event->accept();
+            emit definitionRequested(word);
+            return;
+        }
+    }
+    QPlainTextEdit::mouseReleaseEvent(event);
+}
+
+void CodeEditor::mouseMoveEvent(QMouseEvent *event)
+{
+    const bool linkHover = event->modifiers().testFlag(Qt::ControlModifier)
+        && !wordAtPosition(event->position().toPoint()).isEmpty();
+    viewport()->setCursor(linkHover ? Qt::PointingHandCursor : Qt::IBeamCursor);
+    QPlainTextEdit::mouseMoveEvent(event);
 }
 
 void CodeEditor::setSyntaxHighlighter(QSyntaxHighlighter *highlighter)

@@ -258,3 +258,13 @@ void LanguageManager::applyPendingOperations()
         QFile::rename(pending.absoluteFilePath(), target);
     }
 }
+
+LanguageBuildProvider *LanguageManager::buildProvider(const QString &filePath) const
+{
+    auto *plugin = m_byExtension.value(QFileInfo(filePath).suffix().toLower(), nullptr);
+    if (!plugin) return nullptr;
+    for (const auto &loaded : m_plugins)
+        if (loaded.plugin == plugin)
+            return qobject_cast<LanguageBuildProvider *>(loaded.instance);
+    return nullptr;
+}

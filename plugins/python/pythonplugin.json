@@ -1,5 +1,11 @@
 {
     "name": "Python Language Support",
     "version": "2.2.0",
-    "language": "Python"
+    "language": "Python",
+    "description": "Python highlighting, completion, diagnostics, and native file runner.",
+    "extensions": [
+        "py",
+        "pyw",
+        "pyi"
+    ]
 }

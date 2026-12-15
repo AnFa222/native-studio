@@ -24,3 +24,6 @@ CMakeUserPresets.json
 # OS metadata
 .DS_Store
 Thumbs.db
+
+# Release packaging output
+/dist/

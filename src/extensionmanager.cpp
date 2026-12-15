@@ -143,6 +143,9 @@ ExtensionManager::ExtensionManager(MainWindow *window, QMenu *extensionsMenu, QO
     m_hostApi.set_file_decorations = &ExtensionManager::hostSetFileDecorations;
     m_hostApi.get_active_document_path = &ExtensionManager::hostGetActiveDocumentPath;
     m_hostApi.reveal_file_line = &ExtensionManager::hostRevealFileLine;
+    m_hostApi.get_breakpoints = &ExtensionManager::hostGetBreakpoints;
+    m_hostApi.set_breakpoint = &ExtensionManager::hostSetBreakpoint;
+    m_hostApi.set_execution_line = &ExtensionManager::hostSetExecutionLine;
 }
 
 ExtensionManager::~ExtensionManager()
@@ -224,7 +227,7 @@ bool ExtensionManager::readManifest(const QString &path, bool bundled,
         QStringLiteral("editor.write"), QStringLiteral("editor.events"),
         QStringLiteral("filesystem.read"), QStringLiteral("process.execute"),
         QStringLiteral("settings"), QStringLiteral("ui.views"),
-        QStringLiteral("ui.filedecorations")
+        QStringLiteral("ui.filedecorations"), QStringLiteral("editor.debug")
     };
     const QJsonValue permissionValue = object.value(QStringLiteral("permissions"));
     if (!permissionValue.isUndefined() && !permissionValue.isArray()) {
@@ -992,7 +995,9 @@ bool ExtensionManager::registerCommand(LoadedExtension *owner, const NsCommandSp
 bool ExtensionManager::registerEvent(LoadedExtension *owner, uint32_t eventType,
                                      NsEventCallback callback, void *userData)
 {
-    if (!owner || !callback || eventType != NS_EVENT_DOCUMENT_WILL_SAVE) return false;
+    if (!owner || !callback
+        || (eventType != NS_EVENT_DOCUMENT_WILL_SAVE && eventType != NS_EVENT_BREAKPOINTS_CHANGED))
+        return false;
     auto listener = std::make_unique<RegisteredEvent>();
     listener->owner = owner;
     listener->type = eventType;
@@ -1341,6 +1346,59 @@ int32_t ExtensionManager::hostRevealFileLine(void *hostContext, NsStringView pat
     if (!manager || !manager->m_window || line == 0
         || !manager->hasPermission(owner, QStringLiteral("editor.read"))) return 0;
     return manager->m_window->revealExtensionLocation(fromView(path), int(line)) ? 1 : 0;
+}
+
+size_t ExtensionManager::hostGetBreakpoints(void *hostContext, NsStringView path,
+                                            uint32_t *lines, size_t capacity)
+{
+    auto *owner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = owner ? owner->manager : nullptr;
+    if (!manager || !manager->m_window
+        || !manager->hasPermission(owner, QStringLiteral("editor.debug"))) return 0;
+    const QList<int> breakpoints = manager->m_window->breakpointsForFile(fromView(path));
+    if (lines)
+        for (size_t index = 0; index < capacity && index < size_t(breakpoints.size()); ++index)
+            lines[index] = uint32_t(breakpoints.at(int(index)));
+    return size_t(breakpoints.size());
+}
+
+int32_t ExtensionManager::hostSetBreakpoint(void *hostContext, NsStringView path, uint32_t line,
+                                            uint32_t enabled)
+{
+    auto *owner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = owner ? owner->manager : nullptr;
+    if (!manager || !manager->m_window || line == 0
+        || !manager->hasPermission(owner, QStringLiteral("editor.debug"))) return 0;
+    return manager->m_window->setBreakpointForFile(fromView(path), int(line), enabled != 0) ? 1 : 0;
+}
+
+int32_t ExtensionManager::hostSetExecutionLine(void *hostContext, NsStringView path, uint32_t line)
+{
+    auto *owner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = owner ? owner->manager : nullptr;
+    if (!manager || !manager->m_window
+        || !manager->hasPermission(owner, QStringLiteral("editor.debug"))) return 0;
+    return manager->m_window->setExecutionLineForFile(fromView(path), int(line)) ? 1 : 0;
+}
+
+void ExtensionManager::notifyBreakpointsChanged(const QString &filePath)
+{
+    if (m_shuttingDown) return;
+    const QByteArray file = filePath.toUtf8();
+    for (const auto &listener : m_events) {
+        if (listener->type != NS_EVENT_BREAKPOINTS_CHANGED || !listener->callback) continue;
+        const NsEventContext context{
+            sizeof(NsEventContext),
+            NS_EVENT_BREAKPOINTS_CHANGED,
+            {file.constData(), static_cast<size_t>(file.size())},
+            {nullptr, 0}
+        };
+        try {
+            listener->callback(listener->userData, &context);
+        } catch (...) {
+            qWarning() << "Native extension event callback threw an exception";
+        }
+    }
 }
 
 int32_t ExtensionManager::hostRegisterSettingsPage(void *hostContext,

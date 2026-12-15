@@ -42,6 +42,8 @@ typedef struct NsCommandContext {
 typedef void (*NsCommandCallback)(void *user_data, const NsCommandContext *context);
 
 #define NS_EVENT_DOCUMENT_WILL_SAVE 1u
+/* Fired when a breakpoint is added or removed in an editor; active_file_path is that file. */
+#define NS_EVENT_BREAKPOINTS_CHANGED 2u
 
 typedef struct NsEventContext {
     uint32_t struct_size;
@@ -170,6 +172,13 @@ typedef struct NsHostApi {
                                     size_t decoration_count);
     size_t (*get_active_document_path)(void *host_context, char *buffer, size_t capacity);
     int32_t (*reveal_file_line)(void *host_context, NsStringView path, uint32_t line);
+    /* Requires the "editor.debug" permission. Lines are 1-based. */
+    size_t (*get_breakpoints)(void *host_context, NsStringView path, uint32_t *lines,
+                              size_t capacity);
+    int32_t (*set_breakpoint)(void *host_context, NsStringView path, uint32_t line,
+                              uint32_t enabled);
+    /* Marks the line a paused debugger is stopped on. line == 0 clears the marker. */
+    int32_t (*set_execution_line)(void *host_context, NsStringView path, uint32_t line);
 } NsHostApi;
 
 typedef int32_t (*NsActivateCallback)(void *extension_context, const NsHostApi *host,

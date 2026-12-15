@@ -1,0 +1,51 @@
+#pragma once
+
+#include <QByteArray>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QString>
+#include <QUrl>
+
+class QNetworkRequest;
+
+// Plugins and extensions are published as two GitHub release streams in the Native Studio
+// repository: "plugins-v<version>" (all language plugins) and "extensions-v<version>" (all
+// native extensions). Every release carries an index.json describing its contents, the
+// binaries, and a SHA-256 checksum for each binary, so the catalog always matches the files.
+namespace ReleaseCatalog {
+
+constexpr auto Repository = "AnFa222/native-studio";
+constexpr auto PluginsTagPrefix = "plugins-v";
+constexpr auto ExtensionsTagPrefix = "extensions-v";
+constexpr auto IndexAssetName = "index.json";
+
+struct ReleaseInfo
+{
+    QString tag;
+    QHash<QString, QString> assetUrls;   // asset file name -> download URL
+    [[nodiscard]] bool isValid() const { return !tag.isEmpty(); }
+};
+
+struct PlatformAsset
+{
+    QString file;
+    QString sha256;
+    QString url;
+    [[nodiscard]] bool isValid() const { return !file.isEmpty() && !url.isEmpty(); }
+};
+
+[[nodiscard]] QUrl releasesUrl();
+void applyHeaders(QNetworkRequest &request);
+[[nodiscard]] QString platformKey();
+
+// Newest published release whose tag starts with tagPrefix. GitHub lists newest first.
+[[nodiscard]] ReleaseInfo selectRelease(const QJsonArray &releases, const QString &tagPrefix);
+
+// Resolves {"windows": {"file": "...", "sha256": "..."}, ...} for this platform. A checksum
+// is mandatory; entries without one are rejected.
+[[nodiscard]] PlatformAsset platformAsset(const QJsonObject &binaries, const ReleaseInfo &release);
+
+[[nodiscard]] bool sha256Matches(const QByteArray &data, const QString &expectedHex);
+
+}

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QList>
 #include <QStringList>
 #include <QWidget>
 
@@ -24,6 +25,11 @@ public:
     void setScriptPath(const QString &path);
     void setPathProvider(std::function<QString()> provider);
     void setLocationRevealer(std::function<void(const QString &, int)> revealer);
+    // Gutter breakpoints live in the editor; the host exposes them to this extension.
+    void setBreakpointBackend(std::function<QList<int>(const QString &)> getter,
+                              std::function<bool(const QString &, int, bool)> setter,
+                              std::function<void(const QString &, int)> executionLine);
+    void refreshBreakpoints();
 
 private slots:
     void startDebugging();
@@ -47,6 +53,9 @@ private:
     QString m_scriptPath;
     std::function<QString()> m_pathProvider;
     std::function<void(const QString &, int)> m_locationRevealer;
+    std::function<QList<int>(const QString &)> m_breakpointGetter;
+    std::function<bool(const QString &, int, bool)> m_breakpointSetter;
+    std::function<void(const QString &, int)> m_executionLineSetter;
     QByteArray m_stdoutBuffer;
     QLabel *m_fileLabel = nullptr;
     QLabel *m_status = nullptr;

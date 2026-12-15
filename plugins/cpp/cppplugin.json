@@ -1,5 +1,18 @@
 {
     "name": "C++ Language Support",
-    "version": "1.3.0",
-    "language": "C++"
+    "version": "1.4.0",
+    "language": "C++",
+    "description": "C and C++ highlighting, completion, diagnostics, go to definition symbols, and build & run with g++, clang++ or MSVC.",
+    "extensions": [
+        "c",
+        "cc",
+        "cpp",
+        "cxx",
+        "h",
+        "hh",
+        "hpp",
+        "hxx",
+        "ixx",
+        "cppm"
+    ]
 }

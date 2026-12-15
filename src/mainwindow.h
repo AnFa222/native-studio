@@ -4,6 +4,8 @@
 #include <QStringList>
 #include <QVariant>
 
+#include "languageplugin.h"
+
 class CodeEditor;
 class QAction;
 class QDragEnterEvent;
@@ -17,6 +19,8 @@ class LanguageManager;
 class ExtensionManager;
 class ProjectExplorer;
 class QDockWidget;
+class QPlainTextEdit;
+class QProcess;
 class QTabWidget;
 class QTreeWidget;
 class QSplitter;
@@ -57,9 +61,13 @@ public:
     bool revealExtensionLocation(const QString &path, int line);
     void setExtensionFileDecorations(const QString &extensionId,
                                      const QList<ExplorerFileDecoration> &decorations);
+    [[nodiscard]] QList<int> breakpointsForFile(const QString &path) const;
+    bool setBreakpointForFile(const QString &path, int line, bool enabled);
+    bool setExecutionLineForFile(const QString &path, int line);
 
 signals:
     void servicesLoaded();
+    void breakpointsChanged(const QString &path);
 
 public slots:
     void openProject(const QString &directory);
@@ -84,9 +92,19 @@ private slots:
     void manageExtensions();
     void showExtensionStore();
     void runCurrentFile();
+    void buildCurrentFile();
+    void showCommandPalette();
+    void resetLayout();
+    void goToDefinition(const QString &word);
+    void showIndentationMenu();
+    void showEncodingMenu();
+    void showLineEndingMenu();
+    void showLanguageMenu();
     void quickOpen();
     void showProjectSearch();
     void splitEditorRight();
+    void setEditorSplit(bool split);
+    void updateSplitActionState();
     void showKeybindings();
     void newTerminal();
     void newPowerShellTerminal();
@@ -120,6 +138,9 @@ private:
     void applyTheme();
     void applySettings();
     void updateRunAction();
+    void updateFormatStatus();
+    void startBuild(bool thenRun);
+    void runBuiltOrInterpreted(const QString &path);
     void updateLanguageFeatures(CodeEditor *editor);
     void refreshLanguageFeatures();
     void rebuildLanguageStatusWidgets();
@@ -134,8 +155,8 @@ private:
     void applyStoredKeybindings();
     void configureDockWidget(QDockWidget *dock);
     void beginDockDrag(QDockWidget *dock);
-    void finishDockDrag(QDockWidget *dock, Qt::DropAction result,
-                        const QPoint &globalPosition);
+    void updateDockDrag(QDockWidget *dock, const QPoint &globalPosition);
+    void finishDockDrag(QDockWidget *dock, const QPoint &globalPosition, bool cancelled);
     [[nodiscard]] QDockWidget *dockAt(const QPoint &position, QDockWidget *exclude) const;
     [[nodiscard]] QRect dockDropGeometry(const QPoint &position) const;
     bool placeDockWidget(QDockWidget *dock, const QPoint &position);
@@ -148,6 +169,7 @@ private:
 
     QTabWidget *m_tabs = nullptr;
     QTabWidget *m_secondaryTabs = nullptr;
+    QAction *m_splitEditorAction = nullptr;
     QTabWidget *m_activeTabs = nullptr;
     QSplitter *m_editorSplitter = nullptr;
     ProjectExplorer *m_projectExplorer = nullptr;
@@ -165,8 +187,7 @@ private:
     QDockWidget *m_searchDock = nullptr;
     QWidget *m_dockDropOverlay = nullptr;
     QDockWidget *m_draggedDock = nullptr;
-    QPoint m_pendingDockDrop;
-    bool m_hasPendingDockDrop = false;
+    QPoint m_dockDragOffset;
     ProjectSearchWidget *m_projectSearch = nullptr;
     QAction *m_runAction = nullptr;
     QAction *m_closeProjectAction = nullptr;
@@ -177,6 +198,15 @@ private:
     QToolButton *m_findCaseSensitive = nullptr;
     QMenu *m_extensionsMenu = nullptr;
     QLabel *m_cursorStatus = nullptr;
+    QToolButton *m_indentStatus = nullptr;
+    QToolButton *m_encodingStatus = nullptr;
+    QToolButton *m_eolStatus = nullptr;
+    QToolButton *m_languageStatus = nullptr;
+    QAction *m_buildAction = nullptr;
+    QProcess *m_buildProcess = nullptr;
+    QList<BuildProblem> m_buildProblems;
+    QDockWidget *m_outputDock = nullptr;
+    QPlainTextEdit *m_outputView = nullptr;
     struct LanguageStatusItem {
         QWidget *widget = nullptr;
         QStringList extensions;

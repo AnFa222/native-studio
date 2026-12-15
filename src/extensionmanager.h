@@ -71,6 +71,7 @@ public:
     void notifyProjectChanged(const QString &projectRoot);
     [[nodiscard]] QList<ExtensionSettingsPageInfo> createSettingsPages(QWidget *parent) const;
     void notifyDocumentWillSave();
+    void notifyBreakpointsChanged(const QString &filePath);
     bool importExtension(const QString &manifestPath, QString *error = nullptr,
                          bool *restartRequired = nullptr);
     bool setExtensionEnabled(const QString &id, bool enabled, QString *error = nullptr);
@@ -137,6 +138,11 @@ private:
     static size_t hostGetActiveDocumentText(void *hostContext, char *buffer, size_t capacity);
     static size_t hostGetActiveDocumentPath(void *hostContext, char *buffer, size_t capacity);
     static int32_t hostRevealFileLine(void *hostContext, NsStringView path, uint32_t line);
+    static size_t hostGetBreakpoints(void *hostContext, NsStringView path, uint32_t *lines,
+                                     size_t capacity);
+    static int32_t hostSetBreakpoint(void *hostContext, NsStringView path, uint32_t line,
+                                     uint32_t enabled);
+    static int32_t hostSetExecutionLine(void *hostContext, NsStringView path, uint32_t line);
     static int32_t hostRegisterSettingsPage(void *hostContext, NsExtensionHandle extension,
                                             const NsSettingsPageSpec *page);
     static size_t hostGetExtensionSetting(void *hostContext, NsExtensionHandle extension,

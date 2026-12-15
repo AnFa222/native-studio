@@ -1,6 +1,7 @@
 #include "pluginmanagerdialog.h"
 
 #include "languagemanager.h"
+#include "releasecatalog.h"
 
 #include <QDialogButtonBox>
 #include <QDir>
@@ -34,55 +35,7 @@ constexpr int BundledRole = Qt::UserRole + 3;
 constexpr int FilePathRole = Qt::UserRole + 4;
 constexpr int RemoteVersionRole = Qt::UserRole + 5;
 constexpr int StatusRole = Qt::UserRole + 6;
-constexpr auto PluginRepository = "AnFa222/native-studio";
-
-QString displayNameForAsset(const QString &fileName)
-{
-    if (fileName.compare(QStringLiteral("language_cpp.dll"), Qt::CaseInsensitive) == 0)
-        return QStringLiteral("C++ Language Support");
-    if (fileName.compare(QStringLiteral("language_python.dll"), Qt::CaseInsensitive) == 0)
-        return QStringLiteral("Python Language Support");
-
-    QString name = QFileInfo(fileName).completeBaseName();
-    name.remove(QStringLiteral("language_"), Qt::CaseInsensitive);
-    const auto words = name.split(QLatin1Char('_'), Qt::SkipEmptyParts);
-    QStringList title;
-    for (QString word : words) {
-        if (!word.isEmpty()) word[0] = word[0].toUpper();
-        title.push_back(word);
-    }
-    return title.join(QLatin1Char(' ')) + QStringLiteral(" Language Support");
-}
-
-QStringList extensionsForAsset(const QString &fileName)
-{
-    if (fileName.compare(QStringLiteral("language_cpp.dll"), Qt::CaseInsensitive) == 0)
-        return {QStringLiteral("c"), QStringLiteral("cc"), QStringLiteral("cpp"),
-                QStringLiteral("cxx"), QStringLiteral("h"), QStringLiteral("hh"),
-                QStringLiteral("hpp"), QStringLiteral("hxx"), QStringLiteral("ixx"),
-                QStringLiteral("cppm")};
-    if (fileName.compare(QStringLiteral("language_python.dll"), Qt::CaseInsensitive) == 0)
-        return {QStringLiteral("py"), QStringLiteral("pyw"), QStringLiteral("pyi")};
-    return {};
-}
-
-QString descriptionForAsset(const QString &fileName)
-{
-    if (fileName.compare(QStringLiteral("language_cpp.dll"), Qt::CaseInsensitive) == 0)
-        return QStringLiteral("C and C++ highlighting, completion, and live syntax diagnostics.");
-    if (fileName.compare(QStringLiteral("language_python.dll"), Qt::CaseInsensitive) == 0)
-        return QStringLiteral("Python highlighting, completion, diagnostics, and native file runner.");
-    return QStringLiteral("Native language support plugin from the Native Studio GitHub release.");
-}
-
-QString currentApplicationRelease()
-{
-#ifdef NATIVE_STUDIO_VERSION
-    return QStringLiteral("v") + QStringLiteral(NATIVE_STUDIO_VERSION);
-#else
-    return {};
-#endif
-}
+constexpr int Sha256Role = Qt::UserRole + 7;
 
 bool releaseIsNewer(QString available, QString installed)
 {
@@ -95,12 +48,6 @@ bool releaseIsNewer(QString available, QString installed)
     return available != installed;
 }
 
-void applyGitHubHeaders(QNetworkRequest &request)
-{
-    request.setRawHeader("Accept", "application/vnd.github+json");
-    request.setRawHeader("User-Agent", "Native-Studio-Plugin-Manager");
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-}
 }
 
 PluginManagerDialog::PluginManagerDialog(LanguageManager *languageManager, QWidget *parent)
@@ -122,8 +69,7 @@ PluginManagerDialog::PluginManagerDialog(LanguageManager *languageManager, QWidg
     auto *heading = new QLabel(tr("PLUGIN EXPLORER"), this);
     heading->setObjectName(QStringLiteral("pluginExplorerHeading"));
     auto *description = new QLabel(
-        tr("Browse language plugins published on github.com/%1/releases")
-            .arg(QString::fromLatin1(PluginRepository)), this);
+        tr("Browse language plugins from the Native Studio \"plugins\" release on GitHub"), this);
     description->setObjectName(QStringLiteral("pluginExplorerDescription"));
     m_search->setObjectName(QStringLiteral("pluginSearch"));
     m_search->setPlaceholderText(tr("Search plugins or file extensions"));
@@ -216,6 +162,7 @@ void PluginManagerDialog::refreshTable()
         nameItem->setData(BundledRole, local ? local->bundled : false);
         nameItem->setData(FilePathRole, local ? local->filePath : QString{});
         nameItem->setData(RemoteVersionRole, remote ? remote->version : QString{});
+        nameItem->setData(Sha256Role, remote ? remote->sha256 : QString{});
 
         QString state;
         if (!local) {
@@ -223,10 +170,7 @@ void PluginManagerDialog::refreshTable()
         } else if (!remote) {
             state = tr("Installed");
         } else {
-            const QString installedRelease = local->bundled
-                ? currentApplicationRelease()
-                : QSettings().value(QStringLiteral("plugins/installedRelease/") + fileName).toString();
-            state = installedRelease.isEmpty() || releaseIsNewer(remote->version, installedRelease)
+            state = releaseIsNewer(remote->version, local->version)
                 ? tr("Update available") : tr("Installed");
         }
         nameItem->setData(StatusRole, state);
@@ -254,38 +198,63 @@ void PluginManagerDialog::refreshTable()
 void PluginManagerDialog::refreshCatalog()
 {
     m_refreshButton->setEnabled(false);
-    setStatus(tr("Loading plugins from GitHub…"));
-
-    QNetworkRequest request(QUrl(QStringLiteral("https://api.github.com/repos/%1/releases/latest")
-                                     .arg(QString::fromLatin1(PluginRepository))));
-    applyGitHubHeaders(request);
+    setStatus(tr("Loading the plugins release from GitHub…"));
+    QNetworkRequest request(ReleaseCatalog::releasesUrl());
+    ReleaseCatalog::applyHeaders(request);
     auto *reply = m_network->get(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
-        const QByteArray payload = reply->readAll();
-        m_refreshButton->setEnabled(true);
         if (reply->error() != QNetworkReply::NoError) {
+            m_refreshButton->setEnabled(true);
             setStatus(tr("GitHub request failed: %1").arg(reply->errorString()), true);
             reply->deleteLater();
             return;
         }
-        const auto release = QJsonDocument::fromJson(payload).object();
-        const QString version = release.value(QStringLiteral("tag_name")).toString();
-        m_remotePlugins.clear();
-        for (const auto &value : release.value(QStringLiteral("assets")).toArray()) {
-            const auto asset = value.toObject();
-            const QString name = asset.value(QStringLiteral("name")).toString();
-            if (!name.startsWith(QStringLiteral("language_"), Qt::CaseInsensitive)
-                || !name.endsWith(QStringLiteral(".dll"), Qt::CaseInsensitive)) continue;
-            m_remotePlugins.push_back({name, displayNameForAsset(name), descriptionForAsset(name),
-                extensionsForAsset(name), version,
-                asset.value(QStringLiteral("browser_download_url")).toString()});
-        }
-        refreshTable();
-        setStatus(m_remotePlugins.isEmpty()
-            ? tr("The latest GitHub release has no language plugins.")
-            : tr("%1 plugin(s) available from GitHub release %2.")
-                  .arg(m_remotePlugins.size()).arg(version));
+        const auto release = ReleaseCatalog::selectRelease(
+            QJsonDocument::fromJson(reply->readAll()).array(),
+            QString::fromLatin1(ReleaseCatalog::PluginsTagPrefix));
         reply->deleteLater();
+        const QString indexUrl = release.assetUrls.value(
+            QString::fromLatin1(ReleaseCatalog::IndexAssetName));
+        if (!release.isValid() || indexUrl.isEmpty()) {
+            m_refreshButton->setEnabled(true);
+            setStatus(tr("No plugins release (%1*) with an index.json was found.")
+                          .arg(QString::fromLatin1(ReleaseCatalog::PluginsTagPrefix)), true);
+            return;
+        }
+        QNetworkRequest indexRequest{QUrl(indexUrl)};
+        ReleaseCatalog::applyHeaders(indexRequest);
+        auto *indexReply = m_network->get(indexRequest);
+        connect(indexReply, &QNetworkReply::finished, this, [this, indexReply, release] {
+            m_refreshButton->setEnabled(true);
+            if (indexReply->error() != QNetworkReply::NoError) {
+                setStatus(tr("Could not load the plugin index: %1")
+                              .arg(indexReply->errorString()), true);
+                indexReply->deleteLater();
+                return;
+            }
+            const auto index = QJsonDocument::fromJson(indexReply->readAll()).object();
+            indexReply->deleteLater();
+            m_remotePlugins.clear();
+            for (const auto &value : index.value(QStringLiteral("plugins")).toArray()) {
+                const auto object = value.toObject();
+                const auto binary = ReleaseCatalog::platformAsset(
+                    object.value(QStringLiteral("binaries")).toObject(), release);
+                if (!binary.isValid()) continue;
+                QStringList extensions;
+                for (const auto &extension : object.value(QStringLiteral("extensions")).toArray())
+                    extensions.push_back(extension.toString());
+                m_remotePlugins.push_back({binary.file,
+                    object.value(QStringLiteral("name")).toString(),
+                    object.value(QStringLiteral("description")).toString(),
+                    extensions, object.value(QStringLiteral("version")).toString(),
+                    binary.url, binary.sha256});
+            }
+            refreshTable();
+            setStatus(m_remotePlugins.isEmpty()
+                ? tr("The plugins release %1 has no plugins for this platform.").arg(release.tag)
+                : tr("%1 plugin(s) available in release %2.")
+                      .arg(m_remotePlugins.size()).arg(release.tag));
+        });
     });
 }
 
@@ -303,25 +272,32 @@ void PluginManagerDialog::installOrUpdateSelected()
     const QString url = item->data(DownloadUrlRole).toString();
     const QString fileName = item->data(FileNameRole).toString();
     if (url.isEmpty()) {
-        setStatus(tr("This plugin is not available in the current GitHub release."), true);
+        setStatus(tr("This plugin is not available in the current plugins release."), true);
         return;
     }
 
-    const QString version = item->data(RemoteVersionRole).toString();
+    const QString sha256 = item->data(Sha256Role).toString();
     setStatus(tr("Downloading %1…").arg(fileName));
     QNetworkRequest request{QUrl(url)};
-    applyGitHubHeaders(request);
+    ReleaseCatalog::applyHeaders(request);
+    request.setRawHeader("Accept", "application/octet-stream");
     auto *reply = m_network->get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, fileName, version] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, fileName, sha256] {
         if (reply->error() != QNetworkReply::NoError) {
             setStatus(tr("Download failed: %1").arg(reply->errorString()), true);
+            reply->deleteLater();
+            return;
+        }
+        const QByteArray data = reply->readAll();
+        if (!ReleaseCatalog::sha256Matches(data, sha256)) {
+            setStatus(tr("The downloaded plugin failed its SHA-256 check and was discarded."), true);
             reply->deleteLater();
             return;
         }
         QDir directory(LanguageManager::userPluginDirectory());
         directory.mkpath(QStringLiteral("."));
         QSaveFile file(directory.filePath(fileName + QStringLiteral(".pending")));
-        if (!file.open(QIODevice::WriteOnly) || file.write(reply->readAll()) < 0 || !file.commit()) {
+        if (!file.open(QIODevice::WriteOnly) || file.write(data) < 0 || !file.commit()) {
             setStatus(tr("Could not stage the downloaded plugin."), true);
             reply->deleteLater();
             return;
@@ -330,7 +306,6 @@ void PluginManagerDialog::installOrUpdateSelected()
         auto disabled = settings.value(QStringLiteral("plugins/disabled")).toStringList();
         disabled.removeAll(fileName);
         settings.setValue(QStringLiteral("plugins/disabled"), disabled);
-        settings.setValue(QStringLiteral("plugins/installedRelease/") + fileName, version);
         setStatus(tr("%1 is staged. Restart Native Studio to finish installation.").arg(fileName));
         const int row = selectedRow();
         if (row >= 0) {

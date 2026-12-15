@@ -51,6 +51,7 @@ Every extension ships a JSON manifest beside its binary:
 - `settings`: register a settings page and read its values.
 - `ui.views`: register and open lazy native dock views.
 - `ui.fileDecorations`: color and annotate project files with extension-owned status decorations.
+- `editor.debug`: read and set the editor's gutter breakpoints (`get_breakpoints`, `set_breakpoint`) and mark the line a paused debugger is stopped on (`set_execution_line`). Combine with `editor.events` to receive `NS_EVENT_BREAKPOINTS_CHANGED` when the user clicks a breakpoint in the gutter.
 
 Permissions authorize host API calls only. Native shared libraries execute in-process, so install binaries only from publishers you trust.
 

@@ -7,6 +7,7 @@
 #include "mainwindow.h"
 #include "pluginmanagerdialog.h"
 #include "projectexplorer.h"
+#include "releasecatalog.h"
 #include "settingsdialog.h"
 #include "terminalwidget.h"
 
@@ -39,6 +40,11 @@
 #include <QTableWidget>
 #include <QTabBar>
 #include <QTest>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QCryptographicHash>
+#include <QTimer>
+#include <QDialog>
 #include <QTextBlock>
 #include <QTextCharFormat>
 #include <QTextDocument>
@@ -139,6 +145,16 @@ private slots:
     void lineNumberGutterTracksDocument();
     void pluginExplorerHasMarketplaceControls();
     void pythonDebuggerStepsAndRemoves();
+    void dockPanelsDragWithMouse();
+    void gutterBreakpointsAndBracketMatching();
+    void editorRemembersLineEndingAndEncoding();
+    void commandPaletteSearchesMenuActions();
+    void cppBuildReportsProblemsThenRuns();
+    void cppSymbolsIncludeMacrosAndScopedEnums();
+    void hostBreakpointApiAndGoToDefinition();
+    void resetLayoutRestoresDefaultDocks();
+    void statusBarShowsClickableFileFormat();
+    void releaseCatalogSelectsStreamsAndVerifiesChecksums();
     void codeTidyFormatsDocumentAndSave();
     void extensionManagerShowsManifestControls();
     void extensionStoreHasMarketplaceControls();
@@ -475,6 +491,60 @@ void EditorTests::pluginExplorerHasMarketplaceControls()
     QVERIFY(refresh != nullptr);
     QCOMPARE(table->columnCount(), 5);
     QVERIFY(table->rowCount() >= 2);
+}
+
+void EditorTests::dockPanelsDragWithMouse()
+{
+    MainWindow window;
+    window.resize(1200, 800);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *explorer = window.findChild<QDockWidget *>(QStringLiteral("projectExplorerDock"));
+    auto *outline = window.findChild<QDockWidget *>(QStringLiteral("outlineDock"));
+    auto *terminal = window.findChild<QDockWidget *>(QStringLiteral("terminalDock"));
+    QVERIFY(explorer && outline && terminal);
+    outline->show();
+    QTest::qWait(50);
+    QCOMPARE(window.dockWidgetArea(outline), Qt::RightDockWidgetArea);
+
+    auto drag = [&](QDockWidget *dock, const QPoint &globalTarget) {
+        QWidget *bar = dock->titleBarWidget();
+        QVERIFY(bar != nullptr);
+        const QPoint start(20, bar->height() / 2);
+        QTest::mousePress(bar, Qt::LeftButton, {}, start);
+        const QPoint startGlobal = bar->mapToGlobal(start);
+        for (int i = 1; i <= 8; ++i) {
+            const QPoint step = startGlobal + (globalTarget - startGlobal) * i / 8;
+            QTest::mouseMove(bar, bar->mapFromGlobal(step));
+        }
+        QTest::mouseRelease(bar, Qt::LeftButton, {}, bar->mapFromGlobal(globalTarget));
+        QTest::qWait(100);
+    };
+    auto pointIn = [&](QDockWidget *dock, double fx, double fy) {
+        return dock->mapToGlobal(QPoint(int(dock->width() * fx), int(dock->height() * fy)));
+    };
+
+    // Stack the outline below the explorer in the left dock area.
+    drag(outline, pointIn(explorer, 0.5, 0.9));
+    QCOMPARE(window.dockWidgetArea(outline), Qt::LeftDockWidgetArea);
+    QCOMPARE(window.dockWidgetArea(explorer), Qt::LeftDockWidgetArea);
+    QVERIFY(outline->mapToGlobal(QPoint()).y() > explorer->mapToGlobal(QPoint()).y());
+    QVERIFY(outline->isVisible() && !outline->isFloating());
+
+    // Drop in the middle of the terminal: joins it as a tab.
+    drag(outline, pointIn(terminal, 0.5, 0.5));
+    QCOMPARE(window.dockWidgetArea(outline), Qt::BottomDockWidgetArea);
+    QVERIFY(window.tabifiedDockWidgets(terminal).contains(outline));
+
+    // Drop on the terminal's top band: stacked above, no longer a tab.
+    drag(outline, pointIn(terminal, 0.5, 0.03));
+    QVERIFY(!window.tabifiedDockWidgets(terminal).contains(outline));
+    QVERIFY(outline->mapToGlobal(QPoint()).y() < terminal->mapToGlobal(QPoint()).y());
+
+    // Dragging outside the window floats it; Escape cancels.
+    const QPoint outside = window.mapToGlobal(QPoint(window.width() + 80, 200));
+    drag(outline, outside);
+    QVERIFY(outline->isFloating());
 }
 
 void EditorTests::pythonDebuggerStepsAndRemoves()
@@ -840,7 +910,7 @@ void EditorTests::lightThemeUsesDarkText()
         QStringLiteral("terminalOutput"));
     QVERIFY(editor != nullptr);
     QVERIFY(terminalView != nullptr);
-    QCOMPARE(editor->palette().color(QPalette::Text), QColor(QStringLiteral("#24292f")));
+    QCOMPARE(editor->palette().color(QPalette::Text), QColor(QStringLiteral("#101828")));
     QVERIFY(terminalView->styleSheet().contains(QStringLiteral("color: #24292f")));
     QVERIFY(terminalView->styleSheet().contains(QStringLiteral("background: #ffffff")));
 }
@@ -853,12 +923,10 @@ void EditorTests::darkThemeKeepsCompactChrome()
 
     MainWindow window;
     const QString style = window.styleSheet();
-    QVERIFY(style.contains(QStringLiteral("QToolBar { background: #161b22")));
-    QVERIFY(style.contains(QStringLiteral("QTabBar::tab { background: #161b22")));
-    QVERIFY(!style.contains(QStringLiteral("QToolBar QToolButton { padding")));
-    QVERIFY(!style.contains(QStringLiteral("spacing: 5px; padding: 5px 7px")));
+    QVERIFY(style.contains(QStringLiteral("QToolBar { background: #14171c")));
+    QVERIFY(style.contains(QStringLiteral("QTabBar::tab { background: transparent")));
     QVERIFY(!style.contains(QStringLiteral("padding: 9px 16px")));
-    QVERIFY(style.contains(QStringLiteral("padding: 5px 10px")));
+    QVERIFY(!style.contains(QLatin1Char('$')));
     QVERIFY(style.contains(QStringLiteral("QToolButton#editorTabCloseButton")));
 }
 
@@ -1208,19 +1276,14 @@ void EditorTests::nativeWorkspaceFeaturesAreLazyAndAvailable()
     auto *openFolderAction = window.findChild<QAction *>(QStringLiteral("openProjectAction"));
     QVERIFY(openFolderAction != nullptr);
     QVERIFY(openFolderAction->text().contains(QStringLiteral("Open Folder")));
-    QVERIFY(window.findChild<QToolBar *>(QStringLiteral("fileToolbar"))
-                ->actions().contains(openFolderAction));
+    QVERIFY(window.findChild<QToolBar *>(QStringLiteral("fileToolbar")) == nullptr);
     auto *extensionStoreAction = window.findChild<QAction *>(
         QStringLiteral("extensionStoreAction"));
     QVERIFY(extensionStoreAction != nullptr);
     QCOMPARE(extensionStoreAction->text(), QStringLiteral("Extension Store…"));
-    QVERIFY(!window.findChild<QToolBar *>(QStringLiteral("fileToolbar"))
-                 ->actions().contains(extensionStoreAction));
     auto *manageExtensionsAction = window.findChild<QAction *>(
         QStringLiteral("manageExtensionsAction"));
     QVERIFY(manageExtensionsAction != nullptr);
-    QVERIFY(!window.findChild<QToolBar *>(QStringLiteral("fileToolbar"))
-                 ->actions().contains(manageExtensionsAction));
     KeybindingsDialog keybindings(window.findChildren<QAction *>(), &window);
     auto *keybindingsTable = keybindings.findChild<QTableWidget *>(QStringLiteral("keybindingsTable"));
     QVERIFY(keybindingsTable != nullptr);
@@ -1234,9 +1297,26 @@ void EditorTests::nativeWorkspaceFeaturesAreLazyAndAvailable()
     QVERIFY(outline != nullptr);
     QVERIFY(outline->topLevelItemCount() > 0);
 
-    window.findChild<QAction *>(QStringLiteral("splitEditorAction"))->trigger();
+    auto *splitToggle = window.findChild<QAction *>(QStringLiteral("splitEditorAction"));
+    QVERIFY(splitToggle->isCheckable());
+    QVERIFY(!splitToggle->isChecked());
+    splitToggle->trigger();
+    QVERIFY(splitToggle->isChecked());
     auto *secondaryTabs = window.findChild<QTabWidget *>(QStringLiteral("secondaryEditorTabs"));
     QVERIFY(secondaryTabs != nullptr);
+    {
+        // Toggling off merges the right-hand tabs back into the main group.
+        const int total = window.editorTabs()->count() + secondaryTabs->count();
+        splitToggle->trigger();
+        QVERIFY(!splitToggle->isChecked());
+        QCOMPARE(window.editorTabs()->count(), total);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(window.findChild<QTabWidget *>(QStringLiteral("secondaryEditorTabs")) == nullptr);
+        splitToggle->trigger();
+        QVERIFY(splitToggle->isChecked());
+        secondaryTabs = window.findChild<QTabWidget *>(QStringLiteral("secondaryEditorTabs"));
+        QVERIFY(secondaryTabs != nullptr);
+    }
     auto *tabMime = new QMimeData;
     tabMime->setData(QStringLiteral("application/x-native-studio-editor-tab"), path.toUtf8());
     QDragEnterEvent tabDragEnter(QPoint(20, 20), Qt::CopyAction, tabMime,
@@ -1386,8 +1466,6 @@ void EditorTests::closingLastFileShowsEmptyEditorState()
     QVERIFY(closeFolder != nullptr);
     QCOMPARE(closeFolder->text(), QStringLiteral("Close Folder"));
     QVERIFY(closeFolder->icon().isNull());
-    QVERIFY(window.findChild<QToolBar *>(QStringLiteral("fileToolbar"))
-                ->actions().contains(closeFolder));
     QVERIFY(closeFolder->isEnabled());
     closeFolder->trigger();
     QVERIFY(window.projectDirectory().isEmpty());
@@ -1534,6 +1612,312 @@ void EditorTests::gitChangesViewGroupsRepositoryState()
     QVERIFY(trackedIndex.data(Qt::ForegroundRole).isValid());
     QVERIFY(trackedIndex.data(Qt::ToolTipRole).toString().contains(
         QStringLiteral("Modified"), Qt::CaseInsensitive));
+}
+
+void EditorTests::gutterBreakpointsAndBracketMatching()
+{
+    CodeEditor editor;
+    editor.resize(500, 300);
+    editor.show();
+    editor.setPlainText(QStringLiteral("one\ntwo(three)\nfour\n"));
+    QSignalSpy changed(&editor, &CodeEditor::breakpointsChanged);
+    editor.toggleBreakpoint(2);
+    QCOMPARE(editor.breakpoints(), QList<int>{2});
+    QCOMPARE(changed.count(), 1);
+
+    // A breakpoint follows its line when text is inserted above it.
+    QTextCursor top(editor.document());
+    top.insertText(QStringLiteral("zero\n"));
+    QCOMPARE(editor.breakpoints(), QList<int>{3});
+
+    // Clicking the gutter toggles a breakpoint on that line.
+    auto *gutter = editor.findChild<QWidget *>(QStringLiteral("lineNumberArea"));
+    QVERIFY(gutter != nullptr);
+    const QRect fourth = editor.cursorRect(
+        QTextCursor(editor.document()->findBlockByNumber(3)));
+    QTest::mouseClick(gutter, Qt::LeftButton, Qt::NoModifier, QPoint(6, fourth.center().y()));
+    QCOMPARE(editor.breakpoints(), (QList<int>{3, 4}));
+    editor.setBreakpoint(3, false);
+    editor.setBreakpoint(4, false);
+    QVERIFY(editor.breakpoints().isEmpty());
+
+    editor.setExecutionLine(2);
+    QCOMPARE(editor.executionLine(), 2);
+    QCOMPARE(editor.textCursor().blockNumber(), 1);
+    editor.setExecutionLine(0);
+    QCOMPARE(editor.executionLine(), 0);
+
+    // Matching brackets are highlighted next to the cursor.
+    QTextCursor cursor(editor.document()->findBlockByNumber(2));
+    cursor.setPosition(cursor.block().position() + 4);   // right after "two("
+    editor.setTextCursor(cursor);
+    int bracketMarks = 0;
+    for (const auto &selection : editor.extraSelections())
+        if (selection.cursor.selectedText().size() == 1
+            && QString(QLatin1String("()")).contains(selection.cursor.selectedText()))
+            ++bracketMarks;
+    QCOMPARE(bracketMarks, 2);
+}
+
+void EditorTests::editorRemembersLineEndingAndEncoding()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("crlf.txt"));
+    const QByteArray original = QByteArray("\xEF\xBB\xBF") + "alpha\r\nbeta\r\n";
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(original);
+    }
+    CodeEditor editor;
+    QVERIFY(editor.loadFromFile(path));
+    QCOMPARE(editor.lineEnding(), CodeEditor::LineEnding::CrLf);
+    QCOMPARE(editor.textEncoding(), CodeEditor::TextEncoding::Utf8Bom);
+    QVERIFY(!editor.toPlainText().contains(QLatin1Char('\r')));
+    QVERIFY(editor.saveToFile());
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), original);
+    }
+    editor.setLineEnding(CodeEditor::LineEnding::Lf);
+    editor.setTextEncoding(CodeEditor::TextEncoding::Utf8);
+    QVERIFY(editor.document()->isModified());
+    QVERIFY(editor.saveToFile());
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), QByteArray("alpha\nbeta\n"));
+
+    editor.setIndentation(true, 2);
+    QVERIFY(editor.insertSpaces());
+    editor.setPlainText(QString());
+    editor.setFocus();
+    QTest::keyClick(&editor, Qt::Key_Tab);
+    QCOMPARE(editor.toPlainText(), QStringLiteral("  "));
+}
+
+void EditorTests::commandPaletteSearchesMenuActions()
+{
+    MainWindow window;
+    window.show();
+    QStringList labels;
+    bool filtered = false;
+    QTimer::singleShot(150, &window, [&] {
+        QDialog *palette = nullptr;
+        for (QWidget *widget : QApplication::topLevelWidgets())
+            if (widget->objectName() == QStringLiteral("commandPalette"))
+                palette = qobject_cast<QDialog *>(widget);
+        QVERIFY(palette != nullptr);
+        auto *list = palette->findChild<QListWidget *>(QStringLiteral("commandPaletteList"));
+        auto *input = palette->findChild<QLineEdit *>(QStringLiteral("commandPaletteInput"));
+        for (int row = 0; row < list->count(); ++row) labels << list->item(row)->text();
+        input->setText(QStringLiteral("reset lay"));
+        filtered = list->count() >= 1
+            && list->item(0)->text().contains(QStringLiteral("Reset Layout"));
+        palette->reject();
+    });
+    window.findChild<QAction *>(QStringLiteral("commandPaletteAction"))->trigger();
+    QVERIFY(labels.size() > 15);
+    QVERIFY(std::any_of(labels.cbegin(), labels.cend(), [](const QString &label) {
+        return label.contains(QStringLiteral("Open Folder"));
+    }));
+    QVERIFY(filtered);
+}
+
+void EditorTests::cppBuildReportsProblemsThenRuns()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("hello.cpp"));
+    const auto write = [&path](const QByteArray &text) {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(text);
+    };
+    write("#include <cstdio>\nint main()\n{\n    int unused = ;\n    return 0;\n}\n");
+
+    MainWindow window;
+    window.loadServicesNow();
+    window.openFile(path);
+    auto *builder = window.languageManager()->buildProvider(path);
+    QVERIFY(builder != nullptr);
+    if (!builder->buildConfiguration(path).isValid()) QSKIP("No C++ compiler is installed");
+    auto *build = window.findChild<QAction *>(QStringLiteral("buildCurrentFileAction"));
+    QVERIFY(build != nullptr);
+    QVERIFY(build->isEnabled());
+    auto *output = window.findChild<QPlainTextEdit *>(QStringLiteral("buildOutput"));
+    auto *problems = window.findChild<QTreeWidget *>(QStringLiteral("problemsTree"));
+    QVERIFY(output != nullptr);
+    QVERIFY(problems != nullptr);
+
+    build->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(output->toPlainText().contains(QStringLiteral("Build failed")), 60000);
+    bool foundBuildError = false;
+    for (int top = 0; top < problems->topLevelItemCount(); ++top) {
+        const auto *group = problems->topLevelItem(top);
+        if (group->text(0) != QStringLiteral("Build")) continue;
+        for (int child = 0; child < group->childCount(); ++child)
+            if (group->child(child)->text(0) == QStringLiteral("Error")
+                && group->child(child)->data(1, Qt::UserRole).toInt() == 3)
+                foundBuildError = true;
+    }
+    QVERIFY2(foundBuildError, qPrintable(output->toPlainText()));
+
+    write("#include <cstdio>\nint main()\n{\n    std::puts(\"built\");\n    return 0;\n}\n");
+    window.findChild<QAction *>(QStringLiteral("saveFileAction"));
+    // Reload the changed file into the editor so the build picks it up.
+    auto *editor = qobject_cast<CodeEditor *>(window.editorTabs()->currentWidget());
+    QVERIFY(editor != nullptr);
+    QVERIFY(editor->loadFromFile(path));
+    output->clear();
+    build->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(output->toPlainText().contains(QStringLiteral("Build succeeded")), 60000);
+    const auto run = builder->runBuiltConfiguration(path);
+    QVERIFY(QFileInfo::exists(run.program));
+}
+
+void EditorTests::cppSymbolsIncludeMacrosAndScopedEnums()
+{
+    LanguageManager manager;
+    manager.loadDefaultPlugins();
+    const auto symbols = manager.documentSymbols(QStringLiteral("x.cpp"), QStringLiteral(
+        "#define MAX_ITEMS 8\n"
+        "enum class Color { Red };\n"
+        "template <typename T> struct Box { };\n"
+        "using Id = int;\n"
+        "int Box::size() const { return 0; }\n"));
+    QStringList names;
+    for (const auto &symbol : symbols) names << symbol.kind + QLatin1Char(':') + symbol.name;
+    QVERIFY2(names.contains(QStringLiteral("macro:MAX_ITEMS")), qPrintable(names.join(QLatin1Char(','))));
+    QVERIFY2(names.contains(QStringLiteral("enum_class:Color")), qPrintable(names.join(QLatin1Char(','))));
+    QVERIFY(names.contains(QStringLiteral("struct:Box")));
+    QVERIFY(names.contains(QStringLiteral("alias:Id")));
+    QVERIFY(names.contains(QStringLiteral("function:Box::size")));
+}
+
+void EditorTests::hostBreakpointApiAndGoToDefinition()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("defs.py"));
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("x = 1\n\ndef target():\n    return 2\n\ntarget()\n");
+    }
+    MainWindow window;
+    window.loadServicesNow();
+    window.openFile(path);
+    QSignalSpy spy(&window, &MainWindow::breakpointsChanged);
+    QVERIFY(window.breakpointsForFile(path).isEmpty());
+    QVERIFY(window.setBreakpointForFile(path, 4, true));
+    QCOMPARE(window.breakpointsForFile(path), QList<int>{4});
+    QCOMPARE(spy.count(), 1);
+    QVERIFY(window.setExecutionLineForFile(path, 4));
+    auto *editor = qobject_cast<CodeEditor *>(window.editorTabs()->currentWidget());
+    QCOMPARE(editor->executionLine(), 4);
+    QVERIFY(window.setExecutionLineForFile(path, 0));
+    QCOMPARE(editor->executionLine(), 0);
+    QVERIFY(!window.setBreakpointForFile(directory.filePath(QStringLiteral("other.py")), 1, true));
+
+    QTextCursor cursor(editor->document()->findBlockByNumber(5));
+    editor->setTextCursor(cursor);
+    emit editor->definitionRequested(QStringLiteral("target"));
+    QCOMPARE(qobject_cast<CodeEditor *>(window.editorTabs()->currentWidget())
+                 ->textCursor().blockNumber(), 2);
+}
+
+void EditorTests::resetLayoutRestoresDefaultDocks()
+{
+    MainWindow window;
+    window.show();
+    auto *terminal = window.findChild<QDockWidget *>(QStringLiteral("terminalDock"));
+    QVERIFY(terminal != nullptr);
+    window.removeDockWidget(terminal);
+    window.addDockWidget(Qt::LeftDockWidgetArea, terminal);
+    terminal->show();
+    QCOMPARE(window.dockWidgetArea(terminal), Qt::LeftDockWidgetArea);
+    window.findChild<QAction *>(QStringLiteral("resetLayoutAction"))->trigger();
+    QCOMPARE(window.dockWidgetArea(terminal), Qt::BottomDockWidgetArea);
+    QVERIFY(terminal->isVisible());
+}
+
+void EditorTests::statusBarShowsClickableFileFormat()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("format.cpp"));
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("int main() {}\n");
+    }
+    MainWindow window;
+    window.show();
+    window.loadServicesNow();
+    window.openFile(path);
+    for (const char *name : {"statusIndentation", "statusEncoding", "statusLineEnding", "statusLanguage"}) {
+        auto *button = window.findChild<QToolButton *>(QString::fromLatin1(name));
+        QVERIFY2(button != nullptr, name);
+        QVERIFY2(!button->isHidden(), name);
+    }
+    QCOMPARE(window.findChild<QToolButton *>(QStringLiteral("statusEncoding"))->text(),
+             QStringLiteral("UTF-8"));
+    QCOMPARE(window.findChild<QToolButton *>(QStringLiteral("statusLineEnding"))->text(),
+             QStringLiteral("LF"));
+    QCOMPARE(window.findChild<QToolButton *>(QStringLiteral("statusLanguage"))->text(),
+             QStringLiteral("C++"));
+    auto *editor = qobject_cast<CodeEditor *>(window.editorTabs()->currentWidget());
+    editor->setLineEnding(CodeEditor::LineEnding::CrLf);
+    QCOMPARE(window.findChild<QToolButton *>(QStringLiteral("statusLineEnding"))->text(),
+             QStringLiteral("CRLF"));
+    editor->setIndentation(true, 2);
+    QCOMPARE(window.findChild<QToolButton *>(QStringLiteral("statusIndentation"))->text(),
+             QStringLiteral("Spaces: 2"));
+}
+
+void EditorTests::releaseCatalogSelectsStreamsAndVerifiesChecksums()
+{
+    const auto release = [](const QString &tag, bool prerelease, const QString &asset) {
+        return QJsonObject{{QStringLiteral("tag_name"), tag},
+                           {QStringLiteral("prerelease"), prerelease},
+                           {QStringLiteral("assets"), QJsonArray{QJsonObject{
+                               {QStringLiteral("name"), asset},
+                               {QStringLiteral("browser_download_url"),
+                                QStringLiteral("https://example.test/") + asset}}}}};
+    };
+    const QJsonArray releases{release(QStringLiteral("v0.24.0"), false, QStringLiteral("app.zip")),
+        release(QStringLiteral("plugins-v3"), true, QStringLiteral("beta.dll")),
+        release(QStringLiteral("extensions-v2"), false, QStringLiteral("ext.dll")),
+        release(QStringLiteral("plugins-v2"), false, QStringLiteral("lang.dll")),
+        release(QStringLiteral("plugins-v1"), false, QStringLiteral("old.dll"))};
+    const auto plugins = ReleaseCatalog::selectRelease(releases, QStringLiteral("plugins-v"));
+    QCOMPARE(plugins.tag, QStringLiteral("plugins-v2"));   // newest stable, skips the prerelease
+    QVERIFY(plugins.assetUrls.contains(QStringLiteral("lang.dll")));
+    QCOMPARE(ReleaseCatalog::selectRelease(releases, QStringLiteral("extensions-v")).tag,
+             QStringLiteral("extensions-v2"));
+    QVERIFY(!ReleaseCatalog::selectRelease(releases, QStringLiteral("nothing-v")).isValid());
+
+    const QByteArray payload("binary");
+    const QString good = QString::fromLatin1(
+        QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex());
+    QVERIFY(ReleaseCatalog::sha256Matches(payload, good));
+    QVERIFY(ReleaseCatalog::sha256Matches(payload, good.toUpper()));
+    QVERIFY(!ReleaseCatalog::sha256Matches(payload + "x", good));
+
+    const QString platform = ReleaseCatalog::platformKey();
+    const auto binaries = [&](const QString &file, const QString &sha) {
+        return QJsonObject{{platform, QJsonObject{{QStringLiteral("file"), file},
+                                                  {QStringLiteral("sha256"), sha}}}};
+    };
+    const auto ok = ReleaseCatalog::platformAsset(binaries(QStringLiteral("lang.dll"), good), plugins);
+    QVERIFY(ok.isValid());
+    QCOMPARE(ok.url, QStringLiteral("https://example.test/lang.dll"));
+    // A missing checksum, a path in the file name, or a file absent from the release is rejected.
+    QVERIFY(!ReleaseCatalog::platformAsset(binaries(QStringLiteral("lang.dll"), {}), plugins).isValid());
+    QVERIFY(!ReleaseCatalog::platformAsset(binaries(QStringLiteral("../lang.dll"), good), plugins).isValid());
+    QVERIFY(!ReleaseCatalog::platformAsset(binaries(QStringLiteral("missing.dll"), good), plugins).isValid());
 }
 
 QTEST_MAIN(EditorTests)

@@ -32,11 +32,54 @@ void revealLocation(const QString &path, int line)
         {encoded.constData(), size_t(encoded.size())}, uint32_t(line));
 }
 
+bool hostHasBreakpointApi()
+{
+    if (!hostApi) return false;
+    const size_t required = offsetof(NsHostApi, set_execution_line) + sizeof(hostApi->set_execution_line);
+    return hostApi->struct_size >= required && hostApi->get_breakpoints
+        && hostApi->set_breakpoint && hostApi->set_execution_line;
+}
+
+QList<int> hostBreakpoints(const QString &path)
+{
+    const QByteArray encoded = path.toUtf8();
+    const NsStringView pathView{encoded.constData(), size_t(encoded.size())};
+    const size_t count = hostApi->get_breakpoints(hostApi->host_context, pathView, nullptr, 0);
+    QList<int> lines;
+    if (count == 0) return lines;
+    QList<uint32_t> buffer(qsizetype(count), 0);
+    const size_t filled = hostApi->get_breakpoints(hostApi->host_context, pathView,
+                                                   buffer.data(), count);
+    for (size_t index = 0; index < qMin(count, filled); ++index) lines.push_back(int(buffer.at(qsizetype(index))));
+    return lines;
+}
+
+bool hostSetBreakpoint(const QString &path, int line, bool enabled)
+{
+    const QByteArray encoded = path.toUtf8();
+    return hostApi->set_breakpoint(hostApi->host_context,
+        {encoded.constData(), size_t(encoded.size())}, uint32_t(line), enabled ? 1u : 0u) != 0;
+}
+
+void hostSetExecutionLine(const QString &path, int line)
+{
+    const QByteArray encoded = path.toUtf8();
+    hostApi->set_execution_line(hostApi->host_context,
+        {encoded.constData(), size_t(encoded.size())}, uint32_t(line));
+}
+
+void breakpointsChanged(void *, const NsEventContext *)
+{
+    if (activeView) activeView->refreshBreakpoints();
+}
+
 void *createDebuggerView(void *, void *nativeParent, NsStringView)
 {
     activeView = new PythonDebuggerWidget(static_cast<QWidget *>(nativeParent));
     activeView->setPathProvider(&activeDocumentPath);
     activeView->setLocationRevealer(&revealLocation);
+    if (hostHasBreakpointApi())
+        activeView->setBreakpointBackend(&hostBreakpoints, &hostSetBreakpoint, &hostSetExecutionLine);
     if (activeDocumentPath().isEmpty() && !selectedFile.isEmpty())
         activeView->setScriptPath(selectedFile);
     return activeView;
@@ -90,6 +133,9 @@ int32_t activate(void *, const NsHostApi *host, NsExtensionHandle extension)
         view("pythonDebuggerDock"), NS_VIEW_LOCATION_RIGHT,
         &createDebuggerView, &projectChanged, nullptr
     };
+    if (hostHasBreakpointApi() && host->register_event_listener)
+        host->register_event_listener(host->host_context, extension, NS_EVENT_BREAKPOINTS_CHANGED,
+                                      &breakpointsChanged, nullptr);
     if (host->register_settings_page
         && !host->register_settings_page(host->host_context, extension, &settingsPage)) return -1;
     return host->register_view(host->host_context, extension, &debuggerView)
@@ -105,7 +151,7 @@ void deactivate(void *)
 const NsExtensionDescriptor descriptor{
     sizeof(NsExtensionDescriptor), NS_EXTENSION_ABI_VERSION,
     view("dev.nativestudio.python_variable_explorer"), view("Python Debugger"),
-    view("2.0.0"), nullptr, &activate, &deactivate
+    view("2.1.0"), nullptr, &activate, &deactivate
 };
 }
 

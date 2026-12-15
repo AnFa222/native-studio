@@ -178,7 +178,11 @@ ProjectExplorer::ProjectExplorer(QWidget *parent)
     auto *newFolderButton = makeButton(this, style()->standardIcon(QStyle::SP_DirIcon), tr("New Folder"));
     auto *refreshButton = makeButton(this, style()->standardIcon(QStyle::SP_BrowserReload), tr("Refresh Explorer"));
     auto *collapseButton = makeButton(this, style()->standardIcon(QStyle::SP_TitleBarShadeButton), tr("Collapse Folders"));
-    for (QToolButton *button : {newFileButton, newFolderButton, refreshButton, collapseButton}) {
+    auto *closeFolderButton = makeButton(this, QIcon(), tr("Close Folder"));
+    closeFolderButton->setObjectName(QStringLiteral("explorerCloseFolder"));
+    closeFolderButton->setText(QStringLiteral("\u2715"));
+    for (QToolButton *button : {newFileButton, newFolderButton, refreshButton, collapseButton,
+                                closeFolderButton}) {
         button->setProperty("workspaceAction", true);
         button->setVisible(false);
     }
@@ -191,6 +195,7 @@ ProjectExplorer::ProjectExplorer(QWidget *parent)
     header->addWidget(newFolderButton);
     header->addWidget(refreshButton);
     header->addWidget(collapseButton);
+    header->addWidget(closeFolderButton);
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -211,6 +216,7 @@ ProjectExplorer::ProjectExplorer(QWidget *parent)
     connect(newFolderButton, &QToolButton::clicked, this, &ProjectExplorer::createFolder);
     connect(refreshButton, &QToolButton::clicked, this, &ProjectExplorer::refresh);
     connect(collapseButton, &QToolButton::clicked, m_tree, &QTreeView::collapseAll);
+    connect(closeFolderButton, &QToolButton::clicked, this, &ProjectExplorer::closeFolderRequested);
     connect(m_openFolder, &QPushButton::clicked, this, &ProjectExplorer::openFolderRequested);
     connect(m_filter, &QLineEdit::textChanged, this, &ProjectExplorer::filterChanged);
 }

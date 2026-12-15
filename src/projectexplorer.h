@@ -39,6 +39,7 @@ public:
 signals:
     void fileActivated(const QString &path);
     void openFolderRequested();
+    void closeFolderRequested();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;

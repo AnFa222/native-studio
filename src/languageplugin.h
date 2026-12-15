@@ -113,3 +113,32 @@ public:
 
 #define LanguageSymbolProvider_iid "dev.nativestudio.LanguageSymbolProvider/1.0"
 Q_DECLARE_INTERFACE(LanguageSymbolProvider, LanguageSymbolProvider_iid)
+
+struct BuildProblem
+{
+    QString filePath;
+    int line = 0;    // 1-based; 0 when the compiler gave no location
+    int column = 0;  // 1-based
+    DiagnosticSeverity severity = DiagnosticSeverity::Error;
+    QString message;
+};
+
+/*
+ * Optional capability for compiled languages. The host runs buildConfiguration(), shows the
+ * raw output, turns parseBuildOutput() results into Problems, and - when the build succeeds -
+ * launches runBuiltConfiguration() in the integrated terminal.
+ */
+class LanguageBuildProvider
+{
+public:
+    virtual ~LanguageBuildProvider() = default;
+    // Invalid when no toolchain is available; toolchainHelp() then explains how to fix it.
+    [[nodiscard]] virtual RunConfiguration buildConfiguration(const QString &filePath) const = 0;
+    [[nodiscard]] virtual RunConfiguration runBuiltConfiguration(const QString &filePath) const = 0;
+    [[nodiscard]] virtual QList<BuildProblem> parseBuildOutput(
+        const QString &output, const QString &workingDirectory) const = 0;
+    [[nodiscard]] virtual QString toolchainHelp() const = 0;
+};
+
+#define LanguageBuildProvider_iid "dev.nativestudio.LanguageBuildProvider/1.0"
+Q_DECLARE_INTERFACE(LanguageBuildProvider, LanguageBuildProvider_iid)
