@@ -79,7 +79,6 @@ public:
     // Contributions from extensions (the caller owns nothing: the returned objects are deleted by the
     // extension manager when the extension unloads).
     QObject *addExtensionMenuAction(const QString &menu, const QString &title, std::function<void()> run);
-    QObject *addExtensionToolbarAction(const QString &title, const QString &tooltip, std::function<void()> run);
     QObject *addExtensionStatusItem(const QString &text, const QString &tooltip, std::function<void()> run);
     bool writeExtensionProjectFile(const QString &path, const QString &text);
     bool terminalSendLine(const QString &line);
@@ -270,7 +269,6 @@ private:
     QVariantList m_pendingSessionDocuments;
     QTimer *m_sessionSaveTimer = nullptr;
     QTimer *m_documentChangedTimer = nullptr;
-    QToolBar *m_extensionToolBar = nullptr;
     void connectEditorToExtensions(CodeEditor *editor);
     QAction *m_gitMarkersAction = nullptr;
     QAction *m_gitBlameAction = nullptr;

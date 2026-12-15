@@ -3971,20 +3971,6 @@ QObject *MainWindow::addExtensionMenuAction(const QString &menuTitle, const QStr
     return action;
 }
 
-QObject *MainWindow::addExtensionToolbarAction(const QString &title, const QString &tooltip,
-                                               std::function<void()> run)
-{
-    if (!m_extensionToolBar) {
-        m_extensionToolBar = addToolBar(tr("Extensions"));
-        m_extensionToolBar->setObjectName(QStringLiteral("extensionToolBar"));
-        m_extensionToolBar->setMovable(false);
-    }
-    QAction *action = m_extensionToolBar->addAction(title);
-    action->setToolTip(tooltip.isEmpty() ? title : tooltip);
-    connect(action, &QAction::triggered, this, [run = std::move(run)] { run(); });
-    return action;
-}
-
 QObject *MainWindow::addExtensionStatusItem(const QString &text, const QString &tooltip,
                                             std::function<void()> run)
 {

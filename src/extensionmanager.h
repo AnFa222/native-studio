@@ -196,8 +196,6 @@ private:
                                             const NsEditorDecoration *decorations, size_t count);
     static int32_t hostAddMenuAction(void *hostContext, NsExtensionHandle extension, NsStringView menu,
                                      NsStringView title, NsStringView commandId);
-    static int32_t hostAddToolbarAction(void *hostContext, NsExtensionHandle extension, NsStringView title,
-                                        NsStringView tooltip, NsStringView commandId);
     static int32_t hostSetStatusItem(void *hostContext, NsExtensionHandle extension, NsStringView id,
                                      NsStringView text, NsStringView tooltip, NsStringView commandId);
     static int32_t hostWriteProjectFile(void *hostContext, NsStringView path, NsStringView text);
