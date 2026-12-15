@@ -3,6 +3,8 @@
 #include "languagemanager.h"
 #include "releasecatalog.h"
 
+#include <QRegularExpression>
+
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
@@ -243,7 +245,13 @@ void PluginManagerDialog::refreshCatalog()
                 QStringList extensions;
                 for (const auto &extension : object.value(QStringLiteral("extensions")).toArray())
                     extensions.push_back(extension.toString());
-                m_remotePlugins.push_back({binary.file,
+                // Release files carry a platform suffix (language_cpp-windows.dll); the installed
+                // plugin uses the plain name (language_cpp.dll) so both resolve to the same row.
+                QString installedName = binary.file;
+                static const QRegularExpression platformSuffix(
+                    QStringLiteral("-(windows|linux|macos)(?=\\.[^.]+$)"));
+                installedName.remove(platformSuffix);
+                m_remotePlugins.push_back({installedName,
                     object.value(QStringLiteral("name")).toString(),
                     object.value(QStringLiteral("description")).toString(),
                     extensions, object.value(QStringLiteral("version")).toString(),
