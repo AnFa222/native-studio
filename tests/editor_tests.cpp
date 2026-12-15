@@ -16,6 +16,7 @@
 #include "updatechecker.h"
 #include "symbolranges.h"
 #include "dependencyanalyzer.h"
+#include "todotxt.h"
 #include "projectsearchwidget.h"
 #include "pluginmanagerdialog.h"
 #include "projectexplorer.h"
@@ -201,6 +202,8 @@ private slots:
     void settingsDialogExposesNewFeatures();
     void editorAreaViewReopensInEditorArea();
     void dependencyMatchingIsCallAndImportAware();
+    void todoTxtParsesAndEdits();
+    void todoExtensionKeepsTasksInTheProject();
     void releaseIndexKeepsHistoryForOlderHosts();
     void formattingOnSaveKeepsCursorAndScroll();
     void sessionIsSavedAsFileAndWhileWorking();
@@ -3057,6 +3060,104 @@ CodeEditor *activeEditorOf(MainWindow &window)
         if (editor->isVisibleTo(&window)) return editor;
     return editors.isEmpty() ? nullptr : editors.first();
 }
+}
+
+void EditorTests::todoTxtParsesAndEdits()
+{
+    using namespace TodoTxt;
+    Task open = parseLine(QStringLiteral("(A) 2026-12-15 Call Mom +family @phone due:2026-12-20 ref:src/a.cpp:42"));
+    QVERIFY(!open.done);
+    QCOMPARE(open.priority, QChar(u'A'));
+    QCOMPARE(open.created, QDate(2026, 12, 15));
+    QCOMPARE(open.projects, QStringList{QStringLiteral("family")});
+    QCOMPARE(open.contexts, QStringList{QStringLiteral("phone")});
+    QCOMPARE(open.due(), QDate(2026, 12, 20));
+    QCOMPARE(open.reference(), QStringLiteral("src/a.cpp:42"));
+    QVERIFY(open.description.startsWith(QStringLiteral("Call Mom")));
+    QCOMPARE(formatLine(open), open.raw);
+
+    Task done = parseLine(QStringLiteral("x 2026-12-16 2026-12-15 Buy milk"));
+    QVERIFY(done.done);
+    QCOMPARE(done.completed, QDate(2026, 12, 16));
+    QCOMPARE(done.created, QDate(2026, 12, 15));
+    QCOMPARE(done.description, QStringLiteral("Buy milk"));
+    QVERIFY(!parseLine(QStringLiteral("xylophone lessons")).done);          // "x" must be its own word
+    QVERIFY(parseLine(QStringLiteral("see http://example.com")).tags.isEmpty());
+
+    File file(QStringLiteral("(B) write docs\r\n\r\nfix bug +app\r\n"));
+    QCOMPARE(file.taskCount(), 2);
+    file.add(QStringLiteral("(C) 2026-12-15 plan trip"), {}, QDate(2026, 12, 15));
+    QVERIFY(file.text().endsWith(QStringLiteral("(C) 2026-12-15 plan trip\r\n")));   // keeps CRLF, takes typed priority
+    QVERIFY(file.setDone(QStringLiteral("(B) write docs"), true, QDate(2026, 12, 16)));
+    QVERIFY(file.text().contains(QStringLiteral("x 2026-12-16 write docs pri:B")));
+    QVERIFY(file.setDone(QStringLiteral("x 2026-12-16 write docs pri:B"), false, QDate(2026, 12, 17)));
+    QVERIFY(file.text().startsWith(QStringLiteral("(B) write docs\r\n")));         // priority restored
+    QVERIFY(file.setPriority(QStringLiteral("fix bug +app"), QChar(u'A')));
+    QVERIFY(file.text().contains(QStringLiteral("(A) fix bug +app")));
+    QVERIFY(file.remove(QStringLiteral("(A) fix bug +app")));
+    QVERIFY(!file.remove(QStringLiteral("(A) fix bug +app")));
+    QCOMPARE(file.taskCount(), 2);
+}
+
+void EditorTests::todoExtensionKeepsTasksInTheProject()
+{
+    ApplicationSettingsGuard applicationSettings;
+    QTemporaryDir userExtensions;
+    QVERIFY(userExtensions.isValid());
+    EnvironmentGuard extensionDirectory(
+        QByteArrayLiteral("NATIVE_STUDIO_USER_EXTENSION_DIR"), userExtensions.path().toUtf8());
+    QTemporaryDir project;
+    QVERIFY(project.isValid());
+    {
+        QFile todo(project.filePath(QStringLiteral("todo.txt")));
+        QVERIFY(todo.open(QIODevice::WriteOnly));
+        todo.write("(A) first task\nx 2026-12-01 old task\n");
+        QFile source(project.filePath(QStringLiteral("main.cpp")));
+        QVERIFY(source.open(QIODevice::WriteOnly));
+        source.write("int main() {\n    // TODO: handle errors\n    return 0;\n}\n");
+    }
+    MainWindow window;
+    window.loadServicesNow();
+    window.openProject(project.path());
+    QString storeDirectory = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("extensions/store"));
+    if (!QDir(storeDirectory).exists())
+        storeDirectory = QDir(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral(".."))).filePath(QStringLiteral("extensions/store"));
+    QString error;
+    bool restart = false;
+    QVERIFY2(window.extensionManager()->importExtension(
+        QDir(storeDirectory).filePath(QStringLiteral("native_todo.json")), &error, &restart), qPrintable(error));
+    QVERIFY(window.extensionManager()->viewIds().contains(QStringLiteral("todo.list")));
+    QVERIFY(window.showExtensionView(QStringLiteral("todo.list")));
+    auto *list = window.findChild<QListWidget *>(QStringLiteral("todoList"));
+    QVERIFY(list != nullptr);
+    QTRY_COMPARE(list->count(), 2);
+    QCOMPARE(list->item(0)->text(), QStringLiteral("(A) first task"));            // open tasks first
+    QCOMPARE(list->item(1)->checkState(), Qt::Checked);
+
+    // Ticking a task writes todo.txt in the standard format.
+    list->item(0)->setCheckState(Qt::Checked);
+    const auto fileText = [&] {
+        QFile file(project.filePath(QStringLiteral("todo.txt")));
+        return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString{};
+    };
+    QTRY_VERIFY2(fileText().contains(QStringLiteral("pri:A")), qPrintable(fileText()));
+    QVERIFY(fileText().contains(QStringLiteral("old task")));
+
+    // "Add Todo for This Line" stores a reference back to the line.
+    window.openFile(project.filePath(QStringLiteral("main.cpp")));
+    activeEditorOf(window)->setTextCursor(QTextCursor(activeEditorOf(window)->document()->findBlockByNumber(1)));
+    QVERIFY(window.extensionManager()->runCommand(QStringLiteral("dev.nativestudio.todo.add_for_line")));
+    QTRY_VERIFY2(fileText().contains(QStringLiteral("handle errors ref:main.cpp:2")), qPrintable(fileText()));
+    QTRY_COMPARE(list->count(), 3);
+
+    auto *input = window.findChild<QLineEdit *>(QStringLiteral("todoInput"));
+    QVERIFY(input != nullptr);
+    input->setText(QStringLiteral("(B) ship it +release"));
+    QTest::keyClick(input, Qt::Key_Return);
+    QTRY_VERIFY2(fileText().contains(QStringLiteral("(B) ")) && fileText().contains(QStringLiteral("ship it +release")), qPrintable(fileText()));
+
+    // The TODO comment is marked in the editor.
+    QTRY_VERIFY(!window.extensionManager()->decorationsFor(project.filePath(QStringLiteral("main.cpp"))).isEmpty());
 }
 
 void EditorTests::dependencyMatchingIsCallAndImportAware()
