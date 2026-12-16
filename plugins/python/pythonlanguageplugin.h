@@ -11,13 +11,13 @@ class QProcess;
 class PythonLanguagePlugin final : public QObject, public LanguagePlugin,
                                    public LanguageStatusProvider, public LanguageSettingsProvider,
                                    public LanguageIndentationProvider, public LanguageSymbolProvider,
-                                public LanguageCommentProvider, public LanguageEnvironmentProvider
+                                public LanguageCommentProvider, public LanguageEnvironmentProvider, public LanguageScratchProvider
 {
     Q_OBJECT
     Q_PLUGIN_METADATA(IID LanguagePlugin_iid FILE "pythonplugin.json")
     Q_INTERFACES(LanguagePlugin LanguageStatusProvider LanguageSettingsProvider
                  LanguageIndentationProvider LanguageSymbolProvider LanguageCommentProvider
-                 LanguageEnvironmentProvider)
+                 LanguageEnvironmentProvider LanguageScratchProvider)
 
 public:
     ~PythonLanguagePlugin() override;
@@ -35,6 +35,8 @@ public:
     [[nodiscard]] RunConfiguration createEnvironment(const QString &directory) const override;
     [[nodiscard]] QString activationCommand(const QString &directory) const override;
     [[nodiscard]] RunConfiguration runInEnvironment(const QString &filePath, const QString &directory) const override;
+    [[nodiscard]] QString scratchFileName() const override;
+    [[nodiscard]] QString scratchTemplate() const override;
     QWidget *createStatusWidget(QWidget *parent) override;
     [[nodiscard]] QString settingsTitle() const override;
     [[nodiscard]] QStringList settingsKeywords() const override;

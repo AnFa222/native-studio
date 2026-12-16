@@ -239,6 +239,7 @@ private:
     QDockWidget *m_draggedDock = nullptr;
     QPoint m_dockDragOffset;
     ProjectSearchWidget *m_projectSearch = nullptr;
+    QToolButton *m_runCornerButton = nullptr;
     QAction *m_runAction = nullptr;
     QAction *m_closeProjectAction = nullptr;
     QWidget *m_findBar = nullptr;
@@ -258,6 +259,7 @@ private:
     QAction *m_tempEnvDeleteAction = nullptr;
     QProcess *m_tempEnvProcess = nullptr;
     std::unique_ptr<QTemporaryDir> m_tempEnvDir;
+    QString m_tempEnvPreviousProject;   // reopened when the temporary workspace is deleted
     QString m_tempEnvLanguage;      // language the environment was made for; "" = none
 
     QProcess *m_taskProcess = nullptr;

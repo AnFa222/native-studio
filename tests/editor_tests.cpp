@@ -204,6 +204,7 @@ private slots:
     void editorAreaViewReopensInEditorArea();
     void dependencyMatchingIsCallAndImportAware();
     void todoTxtParsesAndEdits();
+    void sidebarRemembersTheFrontTab();
     void temporaryEnvironmentIsBackedByThePlugin();
     void todoExtensionKeepsTasksInTheProject();
     void releaseIndexKeepsHistoryForOlderHosts();
@@ -3111,30 +3112,86 @@ void EditorTests::temporaryEnvironmentIsBackedByThePlugin()
     window.openFile(cpp);                                             // the choice does not depend on the open file
     QVERIFY(menu->isEnabled());
     if (!create->isEnabled()) QSKIP("No Python interpreter available for the Python plugin.");
-    window.openFile(python);
     create->trigger();
     emit menu->aboutToShow();
     create = menu->findChild<QAction *>(QStringLiteral("newTemporaryEnvironment_python"));
     QVERIFY(!create->isEnabled());                                    // one at a time
     QTRY_VERIFY_WITH_TIMEOUT(remove->isEnabled()
                              && !window.statusBar()->currentMessage().startsWith(QStringLiteral("Creating")), 120000);
-    const QStringList created = QDir(QDir::temp()).entryList({QStringLiteral("NativeStudioEnv-*")}, QDir::Dirs);
-    QVERIFY(!created.isEmpty());
-    const QString environment = QDir::temp().filePath(created.first() + QStringLiteral("/env"));
+    QTRY_VERIFY_WITH_TIMEOUT(window.projectDirectory().contains(QStringLiteral("NativeStudioEnv-")), 60000);
+    const QString environment = QFileInfo(window.projectDirectory()).absolutePath() + QStringLiteral("/env");
     QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(environment + QStringLiteral("/pyvenv.cfg")), 120000);
     emit menu->aboutToShow();
     create = menu->findChild<QAction *>(QStringLiteral("newTemporaryEnvironment_python"));
     QVERIFY(!create->isEnabled());                                    // already active
 
-    // Run now uses the environment's interpreter.
-    window.findChild<QAction *>(QStringLiteral("runCurrentFileAction"))->trigger();
-    QTRY_VERIFY_WITH_TIMEOUT(window.terminal()->outputText().contains(QStringLiteral("NativeStudioEnv-")), 10000);
+    // It is a workspace: a temporary project with a starter file already open, ready to run.
+    QTRY_VERIFY_WITH_TIMEOUT(window.activeFilePath().endsWith(QStringLiteral("/main.py")), 20000);
+    QVERIFY(window.activeFilePath().contains(QStringLiteral("NativeStudioEnv-")));
+    QVERIFY(window.projectDirectory().contains(QStringLiteral("NativeStudioEnv-")));
+    QVERIFY(activeEditorOf(window)->toPlainText().contains(QStringLiteral("Hello")));
+    auto *corner = window.findChild<QToolButton *>(QStringLiteral("runCornerButton"));   // Run, top right
+    QVERIFY(corner != nullptr && !corner->isHidden());
+    activeEditorOf(window)->moveCursor(QTextCursor::End);
+    activeEditorOf(window)->insertPlainText(QStringLiteral("print('typed, never saved by hand')\n"));
+    QVERIFY(activeEditorOf(window)->document()->isModified());
+    window.findChild<QAction *>(QStringLiteral("runCurrentFileAction"))->trigger();   // saves silently, runs in the environment
+    QTRY_VERIFY2_WITH_TIMEOUT(window.terminal()->outputText().contains(QStringLiteral("typed, never saved by hand")), qPrintable(window.terminal()->outputText()), 30000);
 
     remove->trigger();                                                // the folder goes away with it
     QVERIFY(!QFileInfo::exists(environment));
+    QVERIFY(window.projectDirectory().isEmpty() || !window.projectDirectory().contains(QStringLiteral("NativeStudioEnv-")));
     QVERIFY(!remove->isEnabled());
     emit menu->aboutToShow();
     QVERIFY(menu->findChild<QAction *>(QStringLiteral("newTemporaryEnvironment_python"))->isEnabled());
+}
+
+void EditorTests::sidebarRemembersTheFrontTab()
+{
+    ApplicationSettingsGuard applicationSettings;
+    QTemporaryDir project;
+    QVERIFY(project.isValid());
+    QString explorerName;
+    QString gitName;
+    {
+        MainWindow window;
+        window.loadServicesNow();
+        window.openProject(project.path());
+        window.show();
+        QVERIFY(window.showExtensionView(QStringLiteral("git.sourceControl")));
+        QDockWidget *git = nullptr;
+        for (QDockWidget *dock : window.findChildren<QDockWidget *>())
+            if (dock->property("extensionViewId").toString() == QStringLiteral("git.sourceControl")) git = dock;
+        QVERIFY(git != nullptr);
+        QDockWidget *explorer = nullptr;                          // stack Source Control behind the Explorer, as in a saved layout
+        for (QWidget *parent = window.projectExplorer()->parentWidget(); parent && !explorer; parent = parent->parentWidget())
+            explorer = qobject_cast<QDockWidget *>(parent);
+        QVERIFY(explorer != nullptr);
+        window.tabifyDockWidget(explorer, git);
+        QVERIFY(!window.tabifiedDockWidgets(git).isEmpty());
+        QTest::qWait(300);
+        git->raise();
+        QTest::qWait(150);
+        explorer->raise();                                        // the user is on Explorer
+        QTest::qWait(150);
+        explorerName = explorer->objectName();
+        gitName = git->objectName();
+        window.close();
+    }
+    const QStringList fronts = QSettings().value(QStringLiteral("window/frontDocks")).toStringList();
+    QVERIFY2(fronts.contains(explorerName) && !fronts.contains(gitName), qPrintable(fronts.join(QLatin1Char(','))));
+    // Source Control is still open behind it.
+    QVERIFY(QSettings().value(QStringLiteral("window/visibleExtensionViews")).toStringList()
+                .contains(QStringLiteral("git.sourceControl")));
+
+    MainWindow again;
+    again.restoreWindowLayout();
+    again.loadServicesNow();
+    again.show();
+    QTest::qWait(300);
+    auto *explorerAgain = again.findChild<QDockWidget *>(explorerName);
+    QVERIFY(explorerAgain != nullptr);
+    QVERIFY(explorerAgain->isVisible());
 }
 
 void EditorTests::todoTxtParsesAndEdits()

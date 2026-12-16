@@ -112,3 +112,13 @@ RunConfiguration TypeScriptLanguagePlugin::runInEnvironment(const QString &, con
 {
     return {};   // runs with the normal runner; the terminal has the environment's node_modules on its path
 }
+
+QString TypeScriptLanguagePlugin::scratchFileName() const
+{
+    return QStringLiteral("main.ts");
+}
+
+QString TypeScriptLanguagePlugin::scratchTemplate() const
+{
+    return QStringLiteral("const message: string = \"Hello from a temporary TypeScript workspace\";\nconsole.log(message);\n");
+}

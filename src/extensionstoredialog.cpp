@@ -1,4 +1,5 @@
 #include "extensionstoredialog.h"
+#include "apprestart.h"
 
 #include "extensionmanager.h"
 #include "releasecatalog.h"
@@ -91,6 +92,8 @@ ExtensionStoreDialog::ExtensionStoreDialog(ExtensionManager *manager, QWidget *p
     auto *closeButtons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     auto *actions = new QHBoxLayout;
     actions->addWidget(m_install);
+    m_restartButton = AppRestart::createRestartButton(this);
+    actions->addWidget(m_restartButton);
     actions->addStretch();
     actions->addWidget(closeButtons);
 
@@ -132,6 +135,11 @@ int ExtensionStoreDialog::selectedCatalogIndex() const
 
 void ExtensionStoreDialog::rebuildTable()
 {
+    if (m_restartButton && m_manager) {
+        bool pending = false;
+        for (const auto &extension : m_manager->installedExtensions()) pending = pending || extension.pendingRestart;
+        m_restartButton->setVisible(pending);
+    }
     const int previous = selectedCatalogIndex();
     const auto installed = m_manager ? m_manager->installedExtensions()
                                      : QList<NativeExtensionInfo>{};

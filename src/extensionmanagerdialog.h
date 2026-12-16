@@ -33,5 +33,7 @@ private:
     QPushButton *m_permissionsLink = nullptr;
     QLabel *m_status = nullptr;
     QPushButton *m_toggle = nullptr;
+    QPushButton *m_restartButton = nullptr;
+    bool m_restartNeeded = false;
     QPushButton *m_remove = nullptr;
 };

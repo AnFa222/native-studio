@@ -87,6 +87,33 @@
 #include <limits>
 
 namespace {
+// Virtual environments can contain read-only files, which QTemporaryDir refuses to delete.
+void removeTreeForced(const QString &path)
+{
+    QDirIterator it(path, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        QFile::setPermissions(it.filePath(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    }
+    QDir(path).removeRecursively();
+}
+
+// A shell whose working directory is inside the folder keeps it locked for a moment after it is told to leave.
+void removeTreeWithRetries(const QString &path, QObject *context, int attemptsLeft = 20)
+{
+    removeTreeForced(path);
+    if (!QFileInfo::exists(path) || attemptsLeft <= 0) return;
+    QTimer::singleShot(500, context, [path, context, attemptsLeft] { removeTreeWithRetries(path, context, attemptsLeft - 1); });
+}
+
+// Folders left by an earlier run that could not delete them (a crash, a locked folder).
+void removeStaleTemporaryEnvironments()
+{
+    const QDir temp = QDir::temp();
+    for (const QFileInfo &info : temp.entryInfoList({QStringLiteral("NativeStudioEnv-*")}, QDir::Dirs | QDir::NoDotAndDotDot))
+        if (info.lastModified().secsTo(QDateTime::currentDateTime()) > 3600) removeTreeForced(info.absoluteFilePath());
+}
+
 constexpr auto editorTabMimeType = "application/x-native-studio-editor-tab";
 
 
@@ -832,7 +859,13 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
-    deleteTemporaryEnvironment();
+    if (m_tempEnvProcess) m_tempEnvProcess->kill();
+    if (m_tempEnvDir) {
+        const QString root = m_tempEnvDir->path();
+        m_tempEnvDir->setAutoRemove(false);
+        removeTreeForced(root);
+    }
+    m_tempEnvDir.reset();
     if (m_extensionManager) m_extensionManager->shutdown();
 }
 
@@ -890,6 +923,9 @@ void MainWindow::restoreSavedExtensionViews()
                 restoredDocks.push_back(dock);
     }
     for (QDockWidget *dock : restoredDocks) dock->show();
+    // Bring back the tab that was in front, instead of whichever view was added last.
+    for (const QString &name : QSettings().value(QStringLiteral("window/frontDocks")).toStringList())
+        if (QDockWidget *dock = findChild<QDockWidget *>(name); dock && !dock->isHidden()) dock->raise();
 }
 
 void MainWindow::updateStartupStatus()
@@ -1364,6 +1400,14 @@ void MainWindow::createActions()
     manageExtensionsAction->setObjectName(QStringLiteral("manageExtensionsAction"));
     m_extensionsMenu->addSeparator();
     runMenu->addAction(m_runAction);
+    // The Run button sits at the top right of the window (in the menu bar), not in a bar of its own.
+    m_runCornerButton = new QToolButton(menuBar());
+    m_runCornerButton->setObjectName(QStringLiteral("runCornerButton"));
+    m_runCornerButton->setDefaultAction(m_runAction);
+    m_runCornerButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    m_runCornerButton->setAutoRaise(true);
+    m_runCornerButton->setVisible(false);
+    menuBar()->setCornerWidget(m_runCornerButton, Qt::TopRightCorner);
     m_buildAction = runMenu->addAction(tr("Build Current File"), this, &MainWindow::buildCurrentFile);
     m_buildAction->setObjectName(QStringLiteral("buildCurrentFileAction"));
     m_buildAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+B")));
@@ -2657,6 +2701,7 @@ void MainWindow::createTemporaryEnvironment(const QString &language)
         statusBar()->showMessage(tr("The %1 plugin does not support temporary environments.").arg(language), 4000);
         return;
     }
+    removeStaleTemporaryEnvironments();
     auto directory = std::make_unique<QTemporaryDir>(QDir::temp().filePath(QStringLiteral("NativeStudioEnv-XXXXXX")));
     if (!directory->isValid()) {
         statusBar()->showMessage(tr("Could not create a temporary folder."), 4000);
@@ -2664,6 +2709,12 @@ void MainWindow::createTemporaryEnvironment(const QString &language)
     }
     const QString target = directory->filePath(QStringLiteral("env"));
     QDir().mkpath(target);
+    const QString previousProject = m_projectDirectory;
+    if (!previousProject.isEmpty()) {
+        closeProject();                                       // may ask about unsaved files; cancelling stops here
+        if (!m_projectDirectory.isEmpty()) return;
+    }
+    m_tempEnvPreviousProject = previousProject;
     RunConfiguration configuration = provider->createEnvironment(target);
     if (!configuration.isValid()) {
         statusBar()->showMessage(tr("The tools for a %1 are not installed.").arg(provider->environmentName()), 4000);
@@ -2687,9 +2738,27 @@ void MainWindow::createTemporaryEnvironment(const QString &language)
                 tr("Could not create the environment:\n%1").arg(output.trimmed()));
         } else {
             m_tempEnvDir->setAutoRemove(true);
+            // The workspace: a project folder in the temporary directory with a starter file, opened and ready to run.
+            const QString workspace = m_tempEnvDir->filePath(QStringLiteral("workspace"));
+            QDir().mkpath(workspace);
+            QString fileName;
+            QString starter;
+            if (auto *scratch = m_languageManager->scratchProviderForLanguage(language)) {
+                fileName = scratch->scratchFileName();
+                starter = scratch->scratchTemplate();
+            }
+            if (fileName.isEmpty()) {
+                const QStringList extensions = m_languageManager->extensionsForLanguage(language);
+                fileName = QStringLiteral("main.%1").arg(extensions.isEmpty() ? QStringLiteral("txt") : extensions.first());
+            }
+            const QString starterPath = QDir(workspace).filePath(fileName);
+            QFile starterFile(starterPath);
+            if (starterFile.open(QIODevice::WriteOnly)) { starterFile.write(starter.toUtf8()); starterFile.close(); }
+            openProject(workspace);
+            openFile(starterPath);
             m_terminalDock->show();
             m_terminal->sendLine(provider->activationCommand(target));
-            statusBar()->showMessage(tr("Temporary %1 active. Run uses it until you delete it or close Native Studio.")
+            statusBar()->showMessage(tr("Temporary %1 ready: write code and press Run. Nothing is kept: File > Delete Temporary Environment (or closing Native Studio) removes it.")
                                          .arg(provider->environmentName()), 6000);
         }
         Q_UNUSED(language)
@@ -2709,10 +2778,27 @@ void MainWindow::deleteTemporaryEnvironment()
         m_tempEnvProcess = nullptr;
     }
     if (!m_tempEnvDir) return;
-    const bool wasActive = !m_tempEnvLanguage.isEmpty();
-    m_tempEnvDir.reset();                               // removes the folder
+    const QString root = QDir::cleanPath(m_tempEnvDir->path());
+    // Files in the temporary workspace are throwaway: close them without asking to save.
+    for (QTabWidget *tabs : editorGroups())
+        for (int index = 0; index < tabs->count(); ++index)
+            if (auto *editor = editorAt(tabs, index);
+                editor && QDir::cleanPath(editor->filePath()).startsWith(root + QLatin1Char('/')))
+                editor->document()->setModified(false);
+    if (QDir::cleanPath(m_projectDirectory).startsWith(root + QLatin1Char('/'))) closeProject();
+    // Move terminals out of the folder first, or Windows refuses to delete it.
+    const QString leaveTo = (!m_tempEnvPreviousProject.isEmpty() && QFileInfo(m_tempEnvPreviousProject).isDir())
+        ? m_tempEnvPreviousProject : QDir::homePath();
+    for (int index = 0; index < m_terminalTabs->count(); ++index)
+        if (auto *terminal = qobject_cast<TerminalWidget *>(m_terminalTabs->widget(index)))
+            terminal->setWorkingDirectory(leaveTo);
+    m_tempEnvDir->setAutoRemove(false);
+    removeTreeWithRetries(root, this);
+    m_tempEnvDir.reset();
     m_tempEnvLanguage.clear();
-    if (wasActive && m_terminal && statusBar()) statusBar()->showMessage(tr("Temporary environment deleted. Open a new terminal to leave it."), 5000);
+    const QString previous = std::exchange(m_tempEnvPreviousProject, QString{});
+    if (!previous.isEmpty() && m_projectDirectory.isEmpty() && QFileInfo(previous).isDir()) openProject(previous);
+    if (statusBar()) statusBar()->showMessage(tr("Temporary environment deleted."), 4000);
     updateTemporaryEnvironmentActions();
 }
 
@@ -2723,6 +2809,7 @@ void MainWindow::updateRunAction()
     const bool supported = editor && !editor->filePath().isEmpty()
         && m_languageManager->runConfiguration(editor->filePath()).isValid();
     m_runAction->setVisible(supported);
+    if (m_runCornerButton) m_runCornerButton->setVisible(supported);
     if (m_buildAction) {
         const bool buildable = editor && !editor->filePath().isEmpty()
             && m_languageManager->buildProvider(editor->filePath()) != nullptr
@@ -2975,10 +3062,26 @@ void MainWindow::closeEvent(QCloseEvent *event)
     deleteTemporaryEnvironment();
     saveSession();
     QSettings settings;
+    QStringList frontDocks;            // the tab that is in front in each stack of tabbed docks (Explorer, Source Control...)
+    QSet<QDockWidget *> stacked;       // docks that are in such a stack
+    {
+        const QList<QDockWidget *> docks = findChildren<QDockWidget *>();
+        // Qt keeps one tab bar per stack and stores each dock in the tab's data.
+        for (QTabBar *bar : findChildren<QTabBar *>()) {
+            if (bar->count() < 2) continue;
+            for (int tab = 0; tab < bar->count(); ++tab) {
+                auto *dock = reinterpret_cast<QDockWidget *>(bar->tabData(tab).toULongLong());
+                if (!docks.contains(dock)) continue;
+                stacked.insert(dock);
+                if (tab == bar->currentIndex()) frontDocks.push_back(dock->objectName());
+            }
+        }
+    }
     QStringList visibleExtensionViews;
     for (QDockWidget *dock : findChildren<QDockWidget *>()) {
         const QString viewId = dock->property("extensionViewId").toString();
-        if (!viewId.isEmpty() && dock->isVisible()) visibleExtensionViews.push_back(viewId);
+        // A view behind another tab is hidden by Qt but still open: keep it.
+        if (!viewId.isEmpty() && (dock->isVisible() || stacked.contains(dock))) visibleExtensionViews.push_back(viewId);
     }
     // Qt's own saved layout crashes when it has to restore extension docks that were stacked
     // or moved, so extension docks are stored separately and kept out of saveState().
@@ -3028,6 +3131,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
     settings.setValue(QStringLiteral("window/stateV2"), saveState());
     settings.setValue(QStringLiteral("window/visibleExtensionViews"), visibleExtensionViews);
+    settings.setValue(QStringLiteral("window/frontDocks"), frontDocks);
     event->accept();
 }
 

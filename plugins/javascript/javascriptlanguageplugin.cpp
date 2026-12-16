@@ -125,3 +125,13 @@ RunConfiguration JavaScriptLanguagePlugin::runInEnvironment(const QString &, con
 {
     return {};   // runs with the normal runner; the terminal has the environment's node_modules on its path
 }
+
+QString JavaScriptLanguagePlugin::scratchFileName() const
+{
+    return QStringLiteral("main.js");
+}
+
+QString JavaScriptLanguagePlugin::scratchTemplate() const
+{
+    return QStringLiteral("console.log(\"Hello from a temporary JavaScript workspace\");\n");
+}

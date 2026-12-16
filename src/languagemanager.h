@@ -68,6 +68,8 @@ public:
     // Every loaded plugin that can make a temporary environment, as (language name, provider).
     [[nodiscard]] QList<QPair<QString, LanguageEnvironmentProvider *>> environmentProviders() const;
     [[nodiscard]] LanguageEnvironmentProvider *environmentProviderForLanguage(const QString &languageName) const;
+    [[nodiscard]] LanguageScratchProvider *scratchProviderForLanguage(const QString &languageName) const;
+    [[nodiscard]] QStringList extensionsForLanguage(const QString &languageName) const;
     [[nodiscard]] QList<LanguageStatusWidgetInfo> createStatusWidgets(QWidget *parent) const;
     [[nodiscard]] QList<LanguageSettingsPageInfo> createSettingsPages(QWidget *parent) const;
     [[nodiscard]] static QString userPluginDirectory();

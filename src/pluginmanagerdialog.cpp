@@ -1,4 +1,5 @@
 #include "pluginmanagerdialog.h"
+#include "apprestart.h"
 
 #include "languagemanager.h"
 #include "releasecatalog.h"
@@ -103,6 +104,8 @@ PluginManagerDialog::PluginManagerDialog(LanguageManager *languageManager, QWidg
     auto *actions = new QHBoxLayout;
     actions->addWidget(m_installButton);
     actions->addWidget(m_removeButton);
+    m_restartButton = AppRestart::createRestartButton(this);
+    actions->addWidget(m_restartButton);
     actions->addStretch();
     actions->addWidget(closeButtons);
 
@@ -380,6 +383,15 @@ void PluginManagerDialog::filterPlugins(const QString &query)
 
 void PluginManagerDialog::updateActions()
 {
+    if (m_restartButton) {
+        bool pending = false;
+        for (int row = 0; row < m_table->rowCount(); ++row) {
+            const auto *entry = m_table->item(row, 0);
+            const QString state = entry ? entry->data(StatusRole).toString() : QString{};
+            pending = pending || state == tr("Restart required") || state == tr("Removal pending");
+        }
+        m_restartButton->setVisible(pending);
+    }
     const int row = selectedRow();
     const auto *item = row >= 0 ? m_table->item(row, 0) : nullptr;
     const QString state = item ? item->data(StatusRole).toString() : QString{};

@@ -225,3 +225,13 @@ RunConfiguration RustLanguagePlugin::runInEnvironment(const QString &, const QSt
 {
     return {};
 }
+
+QString RustLanguagePlugin::scratchFileName() const
+{
+    return QStringLiteral("main.rs");
+}
+
+QString RustLanguagePlugin::scratchTemplate() const
+{
+    return QStringLiteral("fn main() {\n    println!(\"Hello from a temporary Rust workspace\");\n}\n");
+}

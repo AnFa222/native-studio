@@ -163,3 +163,13 @@ RunConfiguration GoLanguagePlugin::runInEnvironment(const QString &, const QStri
 {
     return {};
 }
+
+QString GoLanguagePlugin::scratchFileName() const
+{
+    return QStringLiteral("main.go");
+}
+
+QString GoLanguagePlugin::scratchTemplate() const
+{
+    return QStringLiteral("package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"Hello from a temporary Go workspace\")\n}\n");
+}

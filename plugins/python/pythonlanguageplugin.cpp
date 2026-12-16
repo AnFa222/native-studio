@@ -448,23 +448,44 @@ RunConfiguration PythonLanguagePlugin::createEnvironment(const QString &director
     return configuration;
 }
 
+namespace {
+// Where the venv keeps its programs: "Scripts" for the python.org layout, "bin" for MSYS2/Unix builds.
+QString venvBinFolder(const QString &directory)
+{
+    for (const QString &folder : {QStringLiteral("Scripts"), QStringLiteral("bin")})
+        for (const QString &name : {QStringLiteral("python.exe"), QStringLiteral("python"), QStringLiteral("python3")})
+            if (QFileInfo::exists(QDir(directory).filePath(folder + QLatin1Char('/') + name))) return folder;
+    return QStringLiteral("bin");
+}
+QString venvPython(const QString &directory)
+{
+    const QString folder = venvBinFolder(directory);
+    for (const QString &name : {QStringLiteral("python.exe"), QStringLiteral("python"), QStringLiteral("python3")}) {
+        const QString path = QDir(directory).filePath(folder + QLatin1Char('/') + name);
+        if (QFileInfo::exists(path)) return path;
+    }
+    return QDir(directory).filePath(folder + QStringLiteral("/python"));
+}
+}
+
 QString PythonLanguagePlugin::activationCommand(const QString &directory) const
 {
+    const QString folder = venvBinFolder(directory);
 #ifdef Q_OS_WIN
-    return QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(QDir(directory).filePath(QStringLiteral("Scripts/activate.bat"))));
+    const QString batch = QDir(directory).filePath(folder + QStringLiteral("/activate.bat"));
+    if (QFileInfo::exists(batch)) return QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(batch));
+    // No activate.bat (an MSYS2-style venv): do what it would do.
+    return QStringLiteral("set \"VIRTUAL_ENV=%1\" && set \"PATH=%2;%PATH%\"")
+        .arg(QDir::toNativeSeparators(directory), QDir::toNativeSeparators(QDir(directory).filePath(folder)));
 #else
-    return QStringLiteral(". \"%1\"").arg(QDir(directory).filePath(QStringLiteral("bin/activate")));
+    return QStringLiteral(". \"%1\"").arg(QDir(directory).filePath(folder + QStringLiteral("/activate")));
 #endif
 }
 
 RunConfiguration PythonLanguagePlugin::runInEnvironment(const QString &filePath, const QString &directory) const
 {
     RunConfiguration configuration;
-#ifdef Q_OS_WIN
-    configuration.program = QDir(directory).filePath(QStringLiteral("Scripts/python.exe"));
-#else
-    configuration.program = QDir(directory).filePath(QStringLiteral("bin/python"));
-#endif
+    configuration.program = venvPython(directory);
     configuration.arguments << QStringLiteral("-u") << QFileInfo(filePath).absoluteFilePath();
     configuration.workingDirectory = QFileInfo(filePath).absolutePath();
     return configuration;
@@ -730,4 +751,14 @@ QList<CodeDiagnostic> PythonLanguagePlugin::diagnostics(const QString &documentT
 CommentSyntax PythonLanguagePlugin::commentSyntax() const
 {
     return {QStringLiteral("#"), {}, {}};
+}
+
+QString PythonLanguagePlugin::scratchFileName() const
+{
+    return QStringLiteral("main.py");
+}
+
+QString PythonLanguagePlugin::scratchTemplate() const
+{
+    return QStringLiteral("print(\"Hello from a temporary Python workspace\")\n");
 }

@@ -295,6 +295,21 @@ LanguageEnvironmentProvider *LanguageManager::environmentProviderForLanguage(con
     return nullptr;
 }
 
+LanguageScratchProvider *LanguageManager::scratchProviderForLanguage(const QString &languageName) const
+{
+    for (const auto &loaded : m_plugins)
+        if (loaded.plugin->languageName() == languageName)
+            return qobject_cast<LanguageScratchProvider *>(loaded.instance);
+    return nullptr;
+}
+
+QStringList LanguageManager::extensionsForLanguage(const QString &languageName) const
+{
+    for (const auto &loaded : m_plugins)
+        if (loaded.plugin->languageName() == languageName) return loaded.plugin->fileExtensions();
+    return {};
+}
+
 CommentSyntax LanguageManager::commentSyntax(const QString &filePath) const
 {
     auto *plugin = m_byExtension.value(QFileInfo(filePath).suffix().toLower(), nullptr);

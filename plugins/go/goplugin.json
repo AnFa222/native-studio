@@ -1,6 +1,6 @@
 {
     "name": "Go Language Support",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "language": "Go",
     "description": "Go highlighting, bracket diagnostics, symbols, and Build/Run with the go tool.",
     "extensions": [

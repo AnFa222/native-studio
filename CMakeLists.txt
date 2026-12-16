@@ -44,6 +44,8 @@ add_library(nativeide_core STATIC
     src/quickopendialog.h
     src/settingsdialog.cpp
     src/settingsdialog.h
+    src/apprestart.cpp
+    src/apprestart.h
     src/terminalwidget.cpp
     src/projecttasks.cpp
     src/gitlineinfo.cpp

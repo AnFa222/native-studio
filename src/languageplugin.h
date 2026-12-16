@@ -182,3 +182,18 @@ public:
 
 #define LanguageEnvironmentProvider_iid "dev.nativestudio.LanguageEnvironmentProvider/1.0"
 Q_DECLARE_INTERFACE(LanguageEnvironmentProvider, LanguageEnvironmentProvider_iid)
+
+/*
+ * Optional capability for temporary workspaces: the file a new scratch workspace of this language
+ * starts with. Without it the host creates an empty "main.<extension>".
+ */
+class LanguageScratchProvider
+{
+public:
+    virtual ~LanguageScratchProvider() = default;
+    [[nodiscard]] virtual QString scratchFileName() const = 0;      // e.g. "main.py"
+    [[nodiscard]] virtual QString scratchTemplate() const = 0;      // the starter text
+};
+
+#define LanguageScratchProvider_iid "dev.nativestudio.LanguageScratchProvider/1.0"
+Q_DECLARE_INTERFACE(LanguageScratchProvider, LanguageScratchProvider_iid)
