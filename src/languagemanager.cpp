@@ -269,6 +269,47 @@ LanguageBuildProvider *LanguageManager::buildProvider(const QString &filePath) c
     return nullptr;
 }
 
+LanguageEnvironmentProvider *LanguageManager::environmentProvider(const QString &filePath) const
+{
+    auto *plugin = m_byExtension.value(QFileInfo(filePath).suffix().toLower(), nullptr);
+    if (!plugin) return nullptr;
+    for (const auto &loaded : m_plugins)
+        if (loaded.plugin == plugin)
+            return qobject_cast<LanguageEnvironmentProvider *>(loaded.instance);
+    return nullptr;
+}
+
+QList<QPair<QString, LanguageEnvironmentProvider *>> LanguageManager::environmentProviders() const
+{
+    QList<QPair<QString, LanguageEnvironmentProvider *>> result;
+    for (const auto &loaded : m_plugins)
+        if (auto *provider = qobject_cast<LanguageEnvironmentProvider *>(loaded.instance))
+            result.push_back({loaded.plugin->languageName(), provider});
+    return result;
+}
+
+LanguageEnvironmentProvider *LanguageManager::environmentProviderForLanguage(const QString &languageName) const
+{
+    for (const auto &entry : environmentProviders())
+        if (entry.first == languageName) return entry.second;
+    return nullptr;
+}
+
+LanguageScratchProvider *LanguageManager::scratchProviderForLanguage(const QString &languageName) const
+{
+    for (const auto &loaded : m_plugins)
+        if (loaded.plugin->languageName() == languageName)
+            return qobject_cast<LanguageScratchProvider *>(loaded.instance);
+    return nullptr;
+}
+
+QStringList LanguageManager::extensionsForLanguage(const QString &languageName) const
+{
+    for (const auto &loaded : m_plugins)
+        if (loaded.plugin->languageName() == languageName) return loaded.plugin->fileExtensions();
+    return {};
+}
+
 CommentSyntax LanguageManager::commentSyntax(const QString &filePath) const
 {
     auto *plugin = m_byExtension.value(QFileInfo(filePath).suffix().toLower(), nullptr);

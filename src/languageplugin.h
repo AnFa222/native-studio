@@ -160,3 +160,40 @@ public:
 
 #define LanguageCommentProvider_iid "dev.nativestudio.LanguageCommentProvider/1.0"
 Q_DECLARE_INTERFACE(LanguageCommentProvider, LanguageCommentProvider_iid)
+
+/*
+ * Optional capability: a throwaway environment for running this language's code (a Python virtual
+ * environment, for instance). The host creates it in a temporary folder with createEnvironment(),
+ * activates it in the terminal, runs files with runInEnvironment() and deletes the folder afterwards.
+ * A plugin that does not implement this simply leaves "New Temporary Environment" disabled.
+ */
+class LanguageEnvironmentProvider
+{
+public:
+    virtual ~LanguageEnvironmentProvider() = default;
+    [[nodiscard]] virtual QString environmentName() const = 0;                       // "Python virtual environment"
+    // The command that builds the environment in `directory`; invalid when the tooling is missing.
+    [[nodiscard]] virtual RunConfiguration createEnvironment(const QString &directory) const = 0;
+    // One line for the terminal that activates it.
+    [[nodiscard]] virtual QString activationCommand(const QString &directory) const = 0;
+    [[nodiscard]] virtual RunConfiguration runInEnvironment(const QString &filePath,
+                                                            const QString &directory) const = 0;
+};
+
+#define LanguageEnvironmentProvider_iid "dev.nativestudio.LanguageEnvironmentProvider/1.0"
+Q_DECLARE_INTERFACE(LanguageEnvironmentProvider, LanguageEnvironmentProvider_iid)
+
+/*
+ * Optional capability for temporary workspaces: the file a new scratch workspace of this language
+ * starts with. Without it the host creates an empty "main.<extension>".
+ */
+class LanguageScratchProvider
+{
+public:
+    virtual ~LanguageScratchProvider() = default;
+    [[nodiscard]] virtual QString scratchFileName() const = 0;      // e.g. "main.py"
+    [[nodiscard]] virtual QString scratchTemplate() const = 0;      // the starter text
+};
+
+#define LanguageScratchProvider_iid "dev.nativestudio.LanguageScratchProvider/1.0"
+Q_DECLARE_INTERFACE(LanguageScratchProvider, LanguageScratchProvider_iid)

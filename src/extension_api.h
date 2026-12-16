@@ -274,6 +274,14 @@ typedef struct NsHostApi {
     int32_t (*terminal_send)(void *host_context, NsStringView line);
     /* "terminal.read": the terminal's recent output (last ~64 KB). Returns the byte size needed. */
     size_t (*terminal_read)(void *host_context, char *buffer, size_t capacity);
+
+    /* ---- added in Native Studio 0.28 ---- */
+
+    /* "ui.editoractions": adds a button to the end of the editor tab bar (the strip with the open files,
+     * at its right edge, as in VS Code) that runs one of this extension's commands. `title` is the button
+     * text (keep it to a symbol or a short word); the button is shown for every editor group. */
+    int32_t (*add_editor_action)(void *host_context, NsExtensionHandle extension, NsStringView title,
+                                 NsStringView tooltip, NsStringView command_id);
 } NsHostApi;
 
 typedef int32_t (*NsActivateCallback)(void *extension_context, const NsHostApi *host,

@@ -1,5 +1,6 @@
 #include "javascriptlanguageplugin.h"
 
+#include "environmenthelp.h"
 #include <QFileInfo>
 #include <QStandardPaths>
 
@@ -102,4 +103,35 @@ RunConfiguration JavaScriptLanguagePlugin::runConfiguration(const QString &fileP
     const QString suffix = QFileInfo(filePath).suffix().toLower();
     if (node.isEmpty() || suffix == QStringLiteral("jsx")) return {};
     return {node, {QFileInfo(filePath).fileName()}, QFileInfo(filePath).absolutePath()};
+}
+
+QString JavaScriptLanguagePlugin::environmentName() const
+{
+    return QObject::tr("npm project (node_modules)");
+}
+
+RunConfiguration JavaScriptLanguagePlugin::createEnvironment(const QString &directory) const
+{
+    return EnvironmentHelp::toolCommand(QStringLiteral("npm"), {QStringLiteral("init"), QStringLiteral("-y")}, directory);
+}
+
+QString JavaScriptLanguagePlugin::activationCommand(const QString &directory) const
+{
+    const QString modules = QDir(directory).filePath(QStringLiteral("node_modules"));
+    return EnvironmentHelp::activationLine({{QStringLiteral("NODE_PATH"), modules}}, {modules + QStringLiteral("/.bin")});
+}
+
+RunConfiguration JavaScriptLanguagePlugin::runInEnvironment(const QString &, const QString &) const
+{
+    return {};   // runs with the normal runner; the terminal has the environment's node_modules on its path
+}
+
+QString JavaScriptLanguagePlugin::scratchFileName() const
+{
+    return QStringLiteral("main.js");
+}
+
+QString JavaScriptLanguagePlugin::scratchTemplate() const
+{
+    return QStringLiteral("console.log(\"Hello from a temporary JavaScript workspace\");\n");
 }

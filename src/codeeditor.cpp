@@ -563,7 +563,7 @@ void CodeEditor::paintLineNumberArea(QPaintEvent *event)
                 painter.setRenderHint(QPainter::Antialiasing, true);
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(QColor(QStringLiteral("#f85149")));
-                const QPointF tip[3] = {{x - 6.0, y - 4.0}, {x - 6.0, y + 4.0}, {x - 1.0, y}};
+                const QPointF tip[3] = {{x - 6.0, y - 4.0}, {x - 6.0, y + 4.0}, {x - 1.0, qreal(y)}};
                 painter.drawPolygon(tip, 3);
                 painter.setRenderHint(QPainter::Antialiasing, false);
             }
@@ -581,10 +581,10 @@ void CodeEditor::paintLineNumberArea(QPaintEvent *event)
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(blockNumber == currentBlock ? m_activeLineNumberColor : m_lineNumberColor);
                 if (isFoldedBlock(block)) {
-                    const QPointF arrow[3] = {{cx - 2.5, cy - 4.0}, {cx - 2.5, cy + 4.0}, {cx + 3.5, cy}};
+                    const QPointF arrow[3] = {{cx - 2.5, cy - 4.0}, {cx - 2.5, cy + 4.0}, {cx + 3.5, qreal(cy)}};
                     painter.drawPolygon(arrow, 3);
                 } else {
-                    const QPointF arrow[3] = {{cx - 4.0, cy - 2.5}, {cx + 4.0, cy - 2.5}, {cx, cy + 3.5}};
+                    const QPointF arrow[3] = {{cx - 4.0, cy - 2.5}, {cx + 4.0, cy - 2.5}, {qreal(cx), cy + 3.5}};
                     painter.drawPolygon(arrow, 3);
                 }
                 painter.setRenderHint(QPainter::Antialiasing, false);

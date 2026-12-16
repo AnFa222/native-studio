@@ -1,6 +1,7 @@
 #include "golanguageplugin.h"
 
 #include <QDir>
+#include "environmenthelp.h"
 #include <QFileInfo>
 #include <QStandardPaths>
 
@@ -137,4 +138,38 @@ QList<BuildProblem> GoLanguagePlugin::parseBuildOutput(const QString &output,
 QString GoLanguagePlugin::toolchainHelp() const
 {
     return QStringLiteral("Go was not found. Install it from https://go.dev/dl and make sure the go tool is on your PATH.");
+}
+
+QString GoLanguagePlugin::environmentName() const
+{
+    return QObject::tr("Go workspace (GOPATH)");
+}
+
+RunConfiguration GoLanguagePlugin::createEnvironment(const QString &directory) const
+{
+    return EnvironmentHelp::toolCommand(goExecutable(), {QStringLiteral("version")}, directory);
+}
+
+QString GoLanguagePlugin::activationCommand(const QString &directory) const
+{
+    const QDir root(directory);
+    return EnvironmentHelp::activationLine({{QStringLiteral("GOPATH"), root.filePath(QStringLiteral("gopath"))},
+                                            {QStringLiteral("GOBIN"), root.filePath(QStringLiteral("bin"))},
+                                            {QStringLiteral("GOCACHE"), root.filePath(QStringLiteral("cache"))}},
+                                           {root.filePath(QStringLiteral("bin"))});
+}
+
+RunConfiguration GoLanguagePlugin::runInEnvironment(const QString &, const QString &) const
+{
+    return {};
+}
+
+QString GoLanguagePlugin::scratchFileName() const
+{
+    return QStringLiteral("main.go");
+}
+
+QString GoLanguagePlugin::scratchTemplate() const
+{
+    return QStringLiteral("package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"Hello from a temporary Go workspace\")\n}\n");
 }

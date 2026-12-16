@@ -3,7 +3,7 @@ if(POLICY CMP0141)
     cmake_policy(SET CMP0141 NEW)
 endif()
 
-project(NativeStudio VERSION 0.26.1 LANGUAGES CXX)
+project(NativeStudio VERSION 0.28.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -44,6 +44,8 @@ add_library(nativeide_core STATIC
     src/quickopendialog.h
     src/settingsdialog.cpp
     src/settingsdialog.h
+    src/apprestart.cpp
+    src/apprestart.h
     src/terminalwidget.cpp
     src/projecttasks.cpp
     src/gitlineinfo.cpp

@@ -1,6 +1,6 @@
 {
     "name": "TypeScript Language Support",
-    "version": "1.0.0",
+    "version": "1.1.1",
     "language": "TypeScript",
     "description": "TypeScript/TSX highlighting, bracket diagnostics, symbols and Run with tsx/ts-node/deno.",
     "extensions": [

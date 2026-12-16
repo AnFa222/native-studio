@@ -57,6 +57,7 @@
 #include <QPaintEvent>
 #include <QPlainTextEdit>
 #include <QProcess>
+#include <QTemporaryDir>
 #include <QDirIterator>
 #include <QStyledItemDelegate>
 #include <QSet>
@@ -86,6 +87,33 @@
 #include <limits>
 
 namespace {
+// Virtual environments can contain read-only files, which QTemporaryDir refuses to delete.
+void removeTreeForced(const QString &path)
+{
+    QDirIterator it(path, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        QFile::setPermissions(it.filePath(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    }
+    QDir(path).removeRecursively();
+}
+
+// A shell whose working directory is inside the folder keeps it locked for a moment after it is told to leave.
+void removeTreeWithRetries(const QString &path, QObject *context, int attemptsLeft = 20)
+{
+    removeTreeForced(path);
+    if (!QFileInfo::exists(path) || attemptsLeft <= 0) return;
+    QTimer::singleShot(500, context, [path, context, attemptsLeft] { removeTreeWithRetries(path, context, attemptsLeft - 1); });
+}
+
+// Folders left by an earlier run that could not delete them (a crash, a locked folder).
+void removeStaleTemporaryEnvironments()
+{
+    const QDir temp = QDir::temp();
+    for (const QFileInfo &info : temp.entryInfoList({QStringLiteral("NativeStudioEnv-*")}, QDir::Dirs | QDir::NoDotAndDotDot))
+        if (info.lastModified().secsTo(QDateTime::currentDateTime()) > 3600) removeTreeForced(info.absoluteFilePath());
+}
+
 constexpr auto editorTabMimeType = "application/x-native-studio-editor-tab";
 
 
@@ -831,6 +859,13 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    if (m_tempEnvProcess) m_tempEnvProcess->kill();
+    if (m_tempEnvDir) {
+        const QString root = m_tempEnvDir->path();
+        m_tempEnvDir->setAutoRemove(false);
+        removeTreeForced(root);
+    }
+    m_tempEnvDir.reset();
     if (m_extensionManager) m_extensionManager->shutdown();
 }
 
@@ -888,6 +923,9 @@ void MainWindow::restoreSavedExtensionViews()
                 restoredDocks.push_back(dock);
     }
     for (QDockWidget *dock : restoredDocks) dock->show();
+    // Bring back the tab that was in front, instead of whichever view was added last.
+    for (const QString &name : QSettings().value(QStringLiteral("window/frontDocks")).toStringList())
+        if (QDockWidget *dock = findChild<QDockWidget *>(name); dock && !dock->isHidden()) dock->raise();
 }
 
 void MainWindow::updateStartupStatus()
@@ -1310,6 +1348,15 @@ void MainWindow::createActions()
     m_runAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_F5));
     m_runAction->setVisible(false);
     fileMenu->addSeparator();
+    // Always available: the submenu lists the languages whose plugins can make a throwaway environment.
+    m_tempEnvMenu = fileMenu->addMenu(tr("New Temporary Environment"));
+    m_tempEnvMenu->setObjectName(QStringLiteral("newTemporaryEnvironmentMenu"));
+    connect(m_tempEnvMenu, &QMenu::aboutToShow, this, &MainWindow::rebuildTemporaryEnvironmentMenu);
+    rebuildTemporaryEnvironmentMenu();
+    m_tempEnvDeleteAction = fileMenu->addAction(tr("Delete Temporary Environment"), this, &MainWindow::deleteTemporaryEnvironment);
+    m_tempEnvDeleteAction->setObjectName(QStringLiteral("deleteTemporaryEnvironmentAction"));
+    m_tempEnvDeleteAction->setEnabled(false);
+    fileMenu->addSeparator();
     auto *exitAction = fileMenu->addAction(tr("E&xit"), this, &QWidget::close);
     exitAction->setShortcut(QKeySequence::Quit);
 
@@ -1353,6 +1400,8 @@ void MainWindow::createActions()
     manageExtensionsAction->setObjectName(QStringLiteral("manageExtensionsAction"));
     m_extensionsMenu->addSeparator();
     runMenu->addAction(m_runAction);
+    // Run lives at the end of the editor tab bar, like the other editor actions (see addEditorTitleAction).
+    addEditorTitleAction(m_runAction);
     m_buildAction = runMenu->addAction(tr("Build Current File"), this, &MainWindow::buildCurrentFile);
     m_buildAction->setObjectName(QStringLiteral("buildCurrentFileAction"));
     m_buildAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+B")));
@@ -1757,11 +1806,27 @@ QList<QTabWidget *> MainWindow::editorGroups() const
     return groups;
 }
 
+static void addToEditorActionBar(QToolBar *bar, QAction *action);
+
 void MainWindow::configureEditorGroup(QTabWidget *tabs)
 {
     tabs->setTabsClosable(false);
     tabs->setMovable(true);
     tabs->setDocumentMode(true);
+    {   // The strip of buttons at the right end of the tab bar.
+        auto *bar = new QToolBar(tabs);
+        bar->setObjectName(QStringLiteral("editorActionBar"));
+        bar->setMovable(false);
+        bar->setIconSize(QSize(18, 18));
+        bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        bar->setStyleSheet(QStringLiteral(
+            "QToolBar#editorActionBar { background: transparent; border: 0; padding: 0 6px; spacing: 2px; } "
+            "QToolBar#editorActionBar QToolButton { padding: 2px 6px; border-radius: 4px; }"));
+        for (const auto &action : m_editorTitleActions)
+            if (action) addToEditorActionBar(bar, action);
+        tabs->setCornerWidget(bar, Qt::TopRightCorner);
+        m_editorActionBars.push_back(bar);
+    }
     if (auto *fileTabs = dynamic_cast<FileTabWidget *>(tabs)) {
         fileTabs->fileTabBar()->setPathProvider([this, tabs](int index) {
             const auto *editor = editorAt(tabs, index);
@@ -2497,7 +2562,13 @@ void MainWindow::buildCurrentFile()
 
 void MainWindow::runBuiltOrInterpreted(const QString &path)
 {
-    const auto configuration = m_languageManager->runConfiguration(path);
+    auto configuration = m_languageManager->runConfiguration(path);
+    if (m_tempEnvDir && m_tempEnvLanguage == m_languageManager->languageForFile(path)) {
+        if (auto *environment = m_languageManager->environmentProvider(path)) {
+            const auto inside = environment->runInEnvironment(path, m_tempEnvDir->filePath(QStringLiteral("env")));
+            if (inside.isValid()) configuration = inside;
+        }
+    }
     if (!configuration.isValid()) {
         QMessageBox::information(this, tr("Cannot Run File"),
             tr("The %1 plugin does not provide a runner for this file.")
@@ -2598,6 +2669,149 @@ void MainWindow::startBuild(bool thenRun)
     m_buildProcess->start(configuration.program, configuration.arguments);
 }
 
+void MainWindow::updateTemporaryEnvironmentActions()
+{
+    if (m_tempEnvDeleteAction) m_tempEnvDeleteAction->setEnabled(m_tempEnvDir != nullptr);
+    if (m_tempEnvMenu) m_tempEnvMenu->setEnabled(true);                 // always available; entries explain themselves
+}
+
+// One entry per language whose plugin supports temporary environments (the menu's arrow opens this list).
+void MainWindow::rebuildTemporaryEnvironmentMenu()
+{
+    if (!m_tempEnvMenu) return;
+    m_tempEnvMenu->clear();
+    const bool busy = m_tempEnvDir != nullptr || (m_tempEnvProcess && m_tempEnvProcess->state() != QProcess::NotRunning);
+    const auto providers = m_languageManager->environmentProviders();
+    for (const auto &entry : providers) {
+        const QString language = entry.first;
+        LanguageEnvironmentProvider *provider = entry.second;
+        auto *action = m_tempEnvMenu->addAction(language);
+        action->setObjectName(QStringLiteral("newTemporaryEnvironment_%1").arg(language.toLower().remove(QLatin1Char(' '))));
+        const bool toolsFound = provider->createEnvironment(QStringLiteral("x")).isValid();
+        action->setEnabled(toolsFound && !busy);
+        if (m_tempEnvDir) action->setToolTip(tr("A temporary environment is already active. Delete it first."));
+        else if (!toolsFound) action->setToolTip(tr("The tools for a %1 are not installed.").arg(provider->environmentName()));
+        else action->setToolTip(tr("Create a throwaway %1, activate it in the terminal and run files in it.")
+                                    .arg(provider->environmentName()));
+        action->setStatusTip(action->toolTip());
+        connect(action, &QAction::triggered, this, [this, language] { createTemporaryEnvironment(language); });
+    }
+    if (providers.isEmpty()) {
+        auto *none = m_tempEnvMenu->addAction(tr("No installed plugin supports temporary environments"));
+        none->setObjectName(QStringLiteral("noTemporaryEnvironmentSupport"));
+        none->setEnabled(false);
+    }
+}
+
+void MainWindow::createTemporaryEnvironment(const QString &language)
+{
+    if (m_tempEnvDir) return;
+    auto *provider = m_languageManager->environmentProviderForLanguage(language);
+    if (!provider) {
+        statusBar()->showMessage(tr("The %1 plugin does not support temporary environments.").arg(language), 4000);
+        return;
+    }
+    removeStaleTemporaryEnvironments();
+    auto directory = std::make_unique<QTemporaryDir>(QDir::temp().filePath(QStringLiteral("NativeStudioEnv-XXXXXX")));
+    if (!directory->isValid()) {
+        statusBar()->showMessage(tr("Could not create a temporary folder."), 4000);
+        return;
+    }
+    const QString target = directory->filePath(QStringLiteral("env"));
+    QDir().mkpath(target);
+    const QString previousProject = m_projectDirectory;
+    if (!previousProject.isEmpty()) {
+        closeProject();                                       // may ask about unsaved files; cancelling stops here
+        if (!m_projectDirectory.isEmpty()) return;
+    }
+    m_tempEnvPreviousProject = previousProject;
+    RunConfiguration configuration = provider->createEnvironment(target);
+    if (!configuration.isValid()) {
+        statusBar()->showMessage(tr("The tools for a %1 are not installed.").arg(provider->environmentName()), 4000);
+        return;
+    }
+    if (configuration.workingDirectory.isEmpty()) configuration.workingDirectory = target;
+    m_tempEnvDir = std::move(directory);
+    m_tempEnvLanguage = language;
+    m_tempEnvProcess = new QProcess(this);
+    m_tempEnvProcess->setProcessChannelMode(QProcess::MergedChannels);
+    m_tempEnvProcess->setWorkingDirectory(configuration.workingDirectory);
+    statusBar()->showMessage(tr("Creating a temporary %1…").arg(provider->environmentName()));
+    connect(m_tempEnvProcess, &QProcess::finished, this, [this, provider, target, language](int code, QProcess::ExitStatus status) {
+        const QString output = QString::fromLocal8Bit(m_tempEnvProcess->readAll());
+        m_tempEnvProcess->deleteLater();
+        m_tempEnvProcess = nullptr;
+        if (code != 0 || status != QProcess::NormalExit) {
+            m_tempEnvDir.reset();
+            m_tempEnvLanguage.clear();
+            QMessageBox::warning(this, tr("Temporary Environment"),
+                tr("Could not create the environment:\n%1").arg(output.trimmed()));
+        } else {
+            m_tempEnvDir->setAutoRemove(true);
+            // The workspace: a project folder in the temporary directory with a starter file, opened and ready to run.
+            const QString workspace = m_tempEnvDir->filePath(QStringLiteral("workspace"));
+            QDir().mkpath(workspace);
+            QString fileName;
+            QString starter;
+            if (auto *scratch = m_languageManager->scratchProviderForLanguage(language)) {
+                fileName = scratch->scratchFileName();
+                starter = scratch->scratchTemplate();
+            }
+            if (fileName.isEmpty()) {
+                const QStringList extensions = m_languageManager->extensionsForLanguage(language);
+                fileName = QStringLiteral("main.%1").arg(extensions.isEmpty() ? QStringLiteral("txt") : extensions.first());
+            }
+            const QString starterPath = QDir(workspace).filePath(fileName);
+            QFile starterFile(starterPath);
+            if (starterFile.open(QIODevice::WriteOnly)) { starterFile.write(starter.toUtf8()); starterFile.close(); }
+            openProject(workspace);
+            openFile(starterPath);
+            m_terminalDock->show();
+            m_terminal->sendLine(provider->activationCommand(target));
+            statusBar()->showMessage(tr("Temporary %1 ready: write code and press Run. Nothing is kept: File > Delete Temporary Environment (or closing Native Studio) removes it.")
+                                         .arg(provider->environmentName()), 6000);
+        }
+        Q_UNUSED(language)
+        updateTemporaryEnvironmentActions();
+    });
+    m_tempEnvProcess->start(configuration.program, configuration.arguments);
+    updateTemporaryEnvironmentActions();
+}
+
+void MainWindow::deleteTemporaryEnvironment()
+{
+    if (m_tempEnvProcess) {
+        m_tempEnvProcess->disconnect(this);
+        m_tempEnvProcess->kill();
+        m_tempEnvProcess->waitForFinished(2000);
+        delete m_tempEnvProcess;
+        m_tempEnvProcess = nullptr;
+    }
+    if (!m_tempEnvDir) return;
+    const QString root = QDir::cleanPath(m_tempEnvDir->path());
+    // Files in the temporary workspace are throwaway: close them without asking to save.
+    for (QTabWidget *tabs : editorGroups())
+        for (int index = 0; index < tabs->count(); ++index)
+            if (auto *editor = editorAt(tabs, index);
+                editor && QDir::cleanPath(editor->filePath()).startsWith(root + QLatin1Char('/')))
+                editor->document()->setModified(false);
+    if (QDir::cleanPath(m_projectDirectory).startsWith(root + QLatin1Char('/'))) closeProject();
+    // Move terminals out of the folder first, or Windows refuses to delete it.
+    const QString leaveTo = (!m_tempEnvPreviousProject.isEmpty() && QFileInfo(m_tempEnvPreviousProject).isDir())
+        ? m_tempEnvPreviousProject : QDir::homePath();
+    for (int index = 0; index < m_terminalTabs->count(); ++index)
+        if (auto *terminal = qobject_cast<TerminalWidget *>(m_terminalTabs->widget(index)))
+            terminal->setWorkingDirectory(leaveTo);
+    m_tempEnvDir->setAutoRemove(false);
+    removeTreeWithRetries(root, this);
+    m_tempEnvDir.reset();
+    m_tempEnvLanguage.clear();
+    const QString previous = std::exchange(m_tempEnvPreviousProject, QString{});
+    if (!previous.isEmpty() && m_projectDirectory.isEmpty() && QFileInfo(previous).isDir()) openProject(previous);
+    if (statusBar()) statusBar()->showMessage(tr("Temporary environment deleted."), 4000);
+    updateTemporaryEnvironmentActions();
+}
+
 void MainWindow::updateRunAction()
 {
     if (!m_runAction) return;
@@ -2615,14 +2829,14 @@ void MainWindow::updateRunAction()
 
 QIcon MainWindow::createRunIcon()
 {
-    QPixmap pixmap(24, 24);
+    QPixmap pixmap(32, 32);
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
     painter.setBrush(QColor(QStringLiteral("#3fb950")));
     QPolygonF triangle;
-    triangle << QPointF(7.0, 4.0) << QPointF(19.0, 12.0) << QPointF(7.0, 20.0);
+    triangle << QPointF(9.0, 5.0) << QPointF(26.0, 16.0) << QPointF(9.0, 27.0);
     painter.drawPolygon(triangle);
     return QIcon(pixmap);
 }
@@ -2854,12 +3068,29 @@ void MainWindow::restoreNextSessionDocument()
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    deleteTemporaryEnvironment();
     saveSession();
     QSettings settings;
+    QStringList frontDocks;            // the tab that is in front in each stack of tabbed docks (Explorer, Source Control...)
+    QSet<QDockWidget *> stacked;       // docks that are in such a stack
+    {
+        const QList<QDockWidget *> docks = findChildren<QDockWidget *>();
+        // Qt keeps one tab bar per stack and stores each dock in the tab's data.
+        for (QTabBar *bar : findChildren<QTabBar *>()) {
+            if (bar->count() < 2) continue;
+            for (int tab = 0; tab < bar->count(); ++tab) {
+                auto *dock = reinterpret_cast<QDockWidget *>(bar->tabData(tab).toULongLong());
+                if (!docks.contains(dock)) continue;
+                stacked.insert(dock);
+                if (tab == bar->currentIndex()) frontDocks.push_back(dock->objectName());
+            }
+        }
+    }
     QStringList visibleExtensionViews;
     for (QDockWidget *dock : findChildren<QDockWidget *>()) {
         const QString viewId = dock->property("extensionViewId").toString();
-        if (!viewId.isEmpty() && dock->isVisible()) visibleExtensionViews.push_back(viewId);
+        // A view behind another tab is hidden by Qt but still open: keep it.
+        if (!viewId.isEmpty() && (dock->isVisible() || stacked.contains(dock))) visibleExtensionViews.push_back(viewId);
     }
     // Qt's own saved layout crashes when it has to restore extension docks that were stacked
     // or moved, so extension docks are stored separately and kept out of saveState().
@@ -2909,6 +3140,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
     settings.setValue(QStringLiteral("window/stateV2"), saveState());
     settings.setValue(QStringLiteral("window/visibleExtensionViews"), visibleExtensionViews);
+    settings.setValue(QStringLiteral("window/frontDocks"), frontDocks);
     event->accept();
 }
 
@@ -3968,6 +4200,33 @@ QObject *MainWindow::addExtensionMenuAction(const QString &menuTitle, const QStr
     if (!target) target = menuBar()->addMenu(menuTitle);
     QAction *action = target->addAction(title);
     connect(action, &QAction::triggered, this, [run = std::move(run)] { run(); });
+    return action;
+}
+
+// Run is just the green triangle (its tooltip names it); other buttons show their text.
+static void addToEditorActionBar(QToolBar *bar, QAction *action)
+{
+    bar->addAction(action);
+    if (auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(action))) {
+        button->setToolButtonStyle(action->icon().isNull() ? Qt::ToolButtonTextOnly : Qt::ToolButtonIconOnly);
+        button->setAutoRaise(true);
+    }
+}
+
+void MainWindow::addEditorTitleAction(QAction *action)
+{
+    if (!action) return;
+    m_editorTitleActions.push_back(action);
+    for (const auto &bar : m_editorActionBars)
+        if (bar) addToEditorActionBar(bar, action);
+}
+
+QObject *MainWindow::addExtensionEditorAction(const QString &title, const QString &tooltip, std::function<void()> run)
+{
+    auto *action = new QAction(title, this);
+    action->setToolTip(tooltip.isEmpty() ? title : tooltip);
+    connect(action, &QAction::triggered, this, [run = std::move(run)] { run(); });
+    addEditorTitleAction(action);
     return action;
 }
 

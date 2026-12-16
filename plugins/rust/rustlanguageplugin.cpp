@@ -1,6 +1,7 @@
 #include "rustlanguageplugin.h"
 
 #include <QDir>
+#include "environmenthelp.h"
 #include <QFileInfo>
 #include <QStandardPaths>
 
@@ -200,4 +201,37 @@ QString RustLanguagePlugin::toolchainHelp() const
 {
     return QStringLiteral("Rust was not found. Install it from https://rustup.rs and make sure cargo and "
                           "rustc are on your PATH (or in ~/.cargo/bin).");
+}
+
+QString RustLanguagePlugin::environmentName() const
+{
+    return QObject::tr("Cargo workspace (target and install folders)");
+}
+
+RunConfiguration RustLanguagePlugin::createEnvironment(const QString &directory) const
+{
+    return EnvironmentHelp::toolCommand(cargoExecutable(), {QStringLiteral("--version")}, directory);
+}
+
+QString RustLanguagePlugin::activationCommand(const QString &directory) const
+{
+    const QDir root(directory);
+    return EnvironmentHelp::activationLine({{QStringLiteral("CARGO_TARGET_DIR"), root.filePath(QStringLiteral("target"))},
+                                            {QStringLiteral("CARGO_INSTALL_ROOT"), directory}},
+                                           {root.filePath(QStringLiteral("bin"))});
+}
+
+RunConfiguration RustLanguagePlugin::runInEnvironment(const QString &, const QString &) const
+{
+    return {};
+}
+
+QString RustLanguagePlugin::scratchFileName() const
+{
+    return QStringLiteral("main.rs");
+}
+
+QString RustLanguagePlugin::scratchTemplate() const
+{
+    return QStringLiteral("fn main() {\n    println!(\"Hello from a temporary Rust workspace\");\n}\n");
 }

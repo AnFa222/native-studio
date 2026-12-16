@@ -1,4 +1,5 @@
 #include "extensionmanagerdialog.h"
+#include "apprestart.h"
 
 #include "extensionmanager.h"
 
@@ -83,6 +84,8 @@ ExtensionManagerDialog::ExtensionManagerDialog(ExtensionManager *manager, QWidge
     m_remove->setObjectName(QStringLiteral("removeExtension"));
     actions->addWidget(import);
     actions->addWidget(refreshButton);
+    m_restartButton = AppRestart::createRestartButton(this);
+    actions->addWidget(m_restartButton);
     actions->addStretch();
     actions->addWidget(m_toggle);
     actions->addWidget(m_remove);
@@ -141,6 +144,9 @@ void ExtensionManagerDialog::refresh()
                           .arg(extensions.size()).arg(NS_EXTENSION_ABI_VERSION));
     filterRows(m_search->text());
     updateSelection();
+    bool pending = m_restartNeeded;
+    for (const auto &extension : extensions) pending = pending || extension.pendingRestart;
+    if (m_restartButton) m_restartButton->setVisible(pending);
 }
 
 void ExtensionManagerDialog::filterRows(const QString &text)
@@ -208,6 +214,7 @@ void ExtensionManagerDialog::importManifest()
         QMessageBox::critical(this, tr("Extension Import Failed"), error);
         return;
     }
+    if (restart) m_restartNeeded = true;
     refresh();
     QMessageBox::information(this, tr("Extension Imported"), restart
         ? tr("The extension update will be applied after restarting Native Studio.")
@@ -227,6 +234,7 @@ void ExtensionManagerDialog::toggleSelected()
         QMessageBox::critical(this, tr("Could Not Update Extension"), error);
         return;
     }
+    m_restartNeeded = true;
     refresh();
     QMessageBox::information(this, tr("Restart Required"),
                              tr("The change will take effect after restarting Native Studio."));
@@ -248,6 +256,8 @@ void ExtensionManagerDialog::removeSelected()
     const bool stillInstalled = std::any_of(
         installed.cbegin(), installed.cend(),
         [&id](const auto &extension) { return extension.id == id; });
+    if (stillInstalled) m_restartNeeded = true;
+    refresh();
     QMessageBox::information(this, tr("Extension Removal"), stillInstalled
         ? tr("The extension was deactivated and will be deleted after restarting Native Studio.")
         : tr("The extension was removed."));

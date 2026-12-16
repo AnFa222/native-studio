@@ -206,6 +206,8 @@ private:
                                         NsProviderCallback callback, void *userData);
     static int32_t hostTerminalSend(void *hostContext, NsStringView line);
     static size_t hostTerminalRead(void *hostContext, char *buffer, size_t capacity);
+    static int32_t hostAddEditorAction(void *hostContext, NsExtensionHandle extension, NsStringView title,
+                                       NsStringView tooltip, NsStringView commandId);
 
     MainWindow *m_window = nullptr;
     QMenu *m_extensionsMenu = nullptr;

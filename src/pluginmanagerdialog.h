@@ -47,6 +47,7 @@ private:
     QLabel *m_status = nullptr;
     QPushButton *m_installButton = nullptr;
     QPushButton *m_removeButton = nullptr;
+    QPushButton *m_restartButton = nullptr;
     QPushButton *m_refreshButton = nullptr;
     QList<RemotePlugin> m_remotePlugins;
 };
