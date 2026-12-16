@@ -59,6 +59,7 @@
 #include <QTableWidget>
 #include <QTabBar>
 #include <QTest>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QCryptographicHash>
