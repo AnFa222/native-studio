@@ -2,6 +2,7 @@
 
 #include <QMainWindow>
 #include <functional>
+#include <memory>
 #include <QRegularExpression>
 #include <QPointer>
 #include <QStringList>
@@ -27,6 +28,7 @@ class ProjectExplorer;
 class QDockWidget;
 class QPlainTextEdit;
 class QProcess;
+class QTemporaryDir;
 class QTabWidget;
 class QTreeWidget;
 class QSplitter;
@@ -175,6 +177,9 @@ private:
     void updateFormatStatus();
     void startBuild(bool thenRun);
     void runBuiltOrInterpreted(const QString &path);
+    void createTemporaryEnvironment();
+    void deleteTemporaryEnvironment();
+    void updateTemporaryEnvironmentActions();
     void updateLanguageFeatures(CodeEditor *editor);
     void refreshLanguageFeatures();
     void rebuildLanguageStatusWidgets();
@@ -248,6 +253,12 @@ private:
     QToolButton *m_languageStatus = nullptr;
     QAction *m_buildAction = nullptr;
     QProcess *m_buildProcess = nullptr;
+    QAction *m_tempEnvAction = nullptr;
+    QAction *m_tempEnvDeleteAction = nullptr;
+    QProcess *m_tempEnvProcess = nullptr;
+    std::unique_ptr<QTemporaryDir> m_tempEnvDir;
+    QString m_tempEnvLanguage;      // language the environment was made for; "" = none
+
     QProcess *m_taskProcess = nullptr;
     UpdateChecker *m_updateChecker = nullptr;
     QToolButton *m_updatesButton = nullptr;

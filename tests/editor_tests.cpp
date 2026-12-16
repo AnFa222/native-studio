@@ -203,6 +203,7 @@ private slots:
     void editorAreaViewReopensInEditorArea();
     void dependencyMatchingIsCallAndImportAware();
     void todoTxtParsesAndEdits();
+    void temporaryEnvironmentIsBackedByThePlugin();
     void todoExtensionKeepsTasksInTheProject();
     void releaseIndexKeepsHistoryForOlderHosts();
     void formattingOnSaveKeepsCursorAndScroll();
@@ -3077,6 +3078,54 @@ CodeEditor *activeEditorOf(MainWindow &window)
         if (editor->isVisibleTo(&window)) return editor;
     return editors.isEmpty() ? nullptr : editors.first();
 }
+}
+
+void EditorTests::temporaryEnvironmentIsBackedByThePlugin()
+{
+    ApplicationSettingsGuard applicationSettings;
+    QTemporaryDir project;
+    QVERIFY(project.isValid());
+    const QString python = project.filePath(QStringLiteral("hello.py"));
+    const QString cpp = project.filePath(QStringLiteral("hello.cpp"));
+    for (const QString &path : {python, cpp}) {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(path.endsWith(QStringLiteral(".py")) ? "print('hi')\n" : "int main() { return 0; }\n");
+    }
+    MainWindow window;
+    window.loadServicesNow();
+    window.openProject(project.path());
+    auto *create = window.findChild<QAction *>(QStringLiteral("newTemporaryEnvironmentAction"));
+    auto *remove = window.findChild<QAction *>(QStringLiteral("deleteTemporaryEnvironmentAction"));
+    QVERIFY(create != nullptr && remove != nullptr);
+
+    // No file: nothing to ask the plugin about. C++: its plugin has no environment support, so it is disabled and says why.
+    QVERIFY(!create->isEnabled());
+    window.openFile(cpp);
+    QVERIFY(!create->isEnabled());
+    QVERIFY2(create->toolTip().contains(QStringLiteral("does not support")), qPrintable(create->toolTip()));
+
+    window.openFile(python);
+    if (!create->isEnabled()) QSKIP("No Python interpreter available for the Python plugin.");
+    QVERIFY(!remove->isEnabled());
+    create->trigger();
+    QVERIFY(!create->isEnabled());                                    // one at a time
+    QTRY_VERIFY_WITH_TIMEOUT(remove->isEnabled()
+                             && !window.statusBar()->currentMessage().startsWith(QStringLiteral("Creating")), 120000);
+    const QStringList created = QDir(QDir::temp()).entryList({QStringLiteral("NativeStudioEnv-*")}, QDir::Dirs);
+    QVERIFY(!created.isEmpty());
+    const QString environment = QDir::temp().filePath(created.first() + QStringLiteral("/env"));
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(environment + QStringLiteral("/pyvenv.cfg")), 120000);
+    QVERIFY(!create->isEnabled());                                    // already active
+
+    // Run now uses the environment's interpreter.
+    window.findChild<QAction *>(QStringLiteral("runCurrentFileAction"))->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(window.terminal()->outputText().contains(QStringLiteral("NativeStudioEnv-")), 10000);
+
+    remove->trigger();                                                // the folder goes away with it
+    QVERIFY(!QFileInfo::exists(environment));
+    QVERIFY(!remove->isEnabled());
+    QVERIFY(create->isEnabled());
 }
 
 void EditorTests::todoTxtParsesAndEdits()

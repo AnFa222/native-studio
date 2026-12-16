@@ -1,6 +1,6 @@
 {
     "name": "Python Language Support",
-    "version": "2.2.1",
+    "version": "2.3.0",
     "language": "Python",
     "description": "Python highlighting, completion, diagnostics, and native file runner.",
     "extensions": [

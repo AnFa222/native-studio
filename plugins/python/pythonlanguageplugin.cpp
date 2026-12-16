@@ -431,6 +431,45 @@ RunConfiguration PythonLanguagePlugin::runConfiguration(const QString &filePath)
     return configuration;
 }
 
+QString PythonLanguagePlugin::environmentName() const
+{
+    return tr("Python virtual environment");
+}
+
+RunConfiguration PythonLanguagePlugin::createEnvironment(const QString &directory) const
+{
+    RunConfiguration configuration;
+    const QString executable = interpreterExecutable();
+    // "py" and "python3" are placeholders when nothing was found: only offer this when it can start.
+    if (QStandardPaths::findExecutable(executable).isEmpty() && !QFileInfo(executable).isFile()) return configuration;
+    configuration.program = executable;
+    configuration.arguments = interpreterPrefixArguments(executable);
+    configuration.arguments << QStringLiteral("-m") << QStringLiteral("venv") << QDir::toNativeSeparators(directory);
+    return configuration;
+}
+
+QString PythonLanguagePlugin::activationCommand(const QString &directory) const
+{
+#ifdef Q_OS_WIN
+    return QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(QDir(directory).filePath(QStringLiteral("Scripts/activate.bat"))));
+#else
+    return QStringLiteral(". \"%1\"").arg(QDir(directory).filePath(QStringLiteral("bin/activate")));
+#endif
+}
+
+RunConfiguration PythonLanguagePlugin::runInEnvironment(const QString &filePath, const QString &directory) const
+{
+    RunConfiguration configuration;
+#ifdef Q_OS_WIN
+    configuration.program = QDir(directory).filePath(QStringLiteral("Scripts/python.exe"));
+#else
+    configuration.program = QDir(directory).filePath(QStringLiteral("bin/python"));
+#endif
+    configuration.arguments << QStringLiteral("-u") << QFileInfo(filePath).absoluteFilePath();
+    configuration.workingDirectory = QFileInfo(filePath).absolutePath();
+    return configuration;
+}
+
 QStringList PythonLanguagePlugin::completionItems(const QString &documentText) const
 {
     QSet<QString> items = {

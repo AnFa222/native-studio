@@ -269,6 +269,16 @@ LanguageBuildProvider *LanguageManager::buildProvider(const QString &filePath) c
     return nullptr;
 }
 
+LanguageEnvironmentProvider *LanguageManager::environmentProvider(const QString &filePath) const
+{
+    auto *plugin = m_byExtension.value(QFileInfo(filePath).suffix().toLower(), nullptr);
+    if (!plugin) return nullptr;
+    for (const auto &loaded : m_plugins)
+        if (loaded.plugin == plugin)
+            return qobject_cast<LanguageEnvironmentProvider *>(loaded.instance);
+    return nullptr;
+}
+
 CommentSyntax LanguageManager::commentSyntax(const QString &filePath) const
 {
     auto *plugin = m_byExtension.value(QFileInfo(filePath).suffix().toLower(), nullptr);
