@@ -177,9 +177,10 @@ private:
     void updateFormatStatus();
     void startBuild(bool thenRun);
     void runBuiltOrInterpreted(const QString &path);
-    void createTemporaryEnvironment();
+    void createTemporaryEnvironment(const QString &language);
     void deleteTemporaryEnvironment();
     void updateTemporaryEnvironmentActions();
+    void rebuildTemporaryEnvironmentMenu();
     void updateLanguageFeatures(CodeEditor *editor);
     void refreshLanguageFeatures();
     void rebuildLanguageStatusWidgets();
@@ -253,7 +254,7 @@ private:
     QToolButton *m_languageStatus = nullptr;
     QAction *m_buildAction = nullptr;
     QProcess *m_buildProcess = nullptr;
-    QAction *m_tempEnvAction = nullptr;
+    QMenu *m_tempEnvMenu = nullptr;
     QAction *m_tempEnvDeleteAction = nullptr;
     QProcess *m_tempEnvProcess = nullptr;
     std::unique_ptr<QTemporaryDir> m_tempEnvDir;

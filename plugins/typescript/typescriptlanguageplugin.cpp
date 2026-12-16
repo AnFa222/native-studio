@@ -1,5 +1,6 @@
 #include "typescriptlanguageplugin.h"
 
+#include "environmenthelp.h"
 #include <QFileInfo>
 #include <QStandardPaths>
 
@@ -89,4 +90,25 @@ RunConfiguration TypeScriptLanguagePlugin::runConfiguration(const QString &fileP
     const QString deno = QStandardPaths::findExecutable(QStringLiteral("deno"));
     if (!deno.isEmpty()) return {deno, {QStringLiteral("run"), info.fileName()}, dir};
     return {};
+}
+
+QString TypeScriptLanguagePlugin::environmentName() const
+{
+    return QObject::tr("npm project (node_modules)");
+}
+
+RunConfiguration TypeScriptLanguagePlugin::createEnvironment(const QString &directory) const
+{
+    return EnvironmentHelp::toolCommand(QStringLiteral("npm"), {QStringLiteral("init"), QStringLiteral("-y")}, directory);
+}
+
+QString TypeScriptLanguagePlugin::activationCommand(const QString &directory) const
+{
+    const QString modules = QDir(directory).filePath(QStringLiteral("node_modules"));
+    return EnvironmentHelp::activationLine({{QStringLiteral("NODE_PATH"), modules}}, {modules + QStringLiteral("/.bin")});
+}
+
+RunConfiguration TypeScriptLanguagePlugin::runInEnvironment(const QString &, const QString &) const
+{
+    return {};   // runs with the normal runner; the terminal has the environment's node_modules on its path
 }

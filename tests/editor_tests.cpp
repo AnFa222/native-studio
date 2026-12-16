@@ -50,6 +50,7 @@
 #include <QLineEdit>
 #include <QLabel>
 #include <QListWidget>
+#include <QMenu>
 #include <QMimeData>
 #include <QPlainTextEdit>
 #include <QProcess>
@@ -3095,20 +3096,25 @@ void EditorTests::temporaryEnvironmentIsBackedByThePlugin()
     MainWindow window;
     window.loadServicesNow();
     window.openProject(project.path());
-    auto *create = window.findChild<QAction *>(QStringLiteral("newTemporaryEnvironmentAction"));
+    auto *menu = window.findChild<QMenu *>(QStringLiteral("newTemporaryEnvironmentMenu"));
     auto *remove = window.findChild<QAction *>(QStringLiteral("deleteTemporaryEnvironmentAction"));
-    QVERIFY(create != nullptr && remove != nullptr);
+    QVERIFY(menu != nullptr && remove != nullptr);
+    QVERIFY(menu->isEnabled());                                       // always available, whatever file is open
+    emit menu->aboutToShow();                                         // lists the languages whose plugins support it
 
-    // No file: nothing to ask the plugin about. C++: its plugin has no environment support, so it is disabled and says why.
-    QVERIFY(!create->isEnabled());
-    window.openFile(cpp);
-    QVERIFY(!create->isEnabled());
-    QVERIFY2(create->toolTip().contains(QStringLiteral("does not support")), qPrintable(create->toolTip()));
-
-    window.openFile(python);
-    if (!create->isEnabled()) QSKIP("No Python interpreter available for the Python plugin.");
+    // Languages whose plugin supports it are listed; C++ has no environment support and is not.
+    auto *create = menu->findChild<QAction *>(QStringLiteral("newTemporaryEnvironment_python"));
+    QVERIFY(create != nullptr);
+    QVERIFY(menu->findChild<QAction *>(QStringLiteral("newTemporaryEnvironment_javascript")) != nullptr);
+    QVERIFY(menu->findChild<QAction *>(QStringLiteral("newTemporaryEnvironment_c++")) == nullptr);
     QVERIFY(!remove->isEnabled());
+    window.openFile(cpp);                                             // the choice does not depend on the open file
+    QVERIFY(menu->isEnabled());
+    if (!create->isEnabled()) QSKIP("No Python interpreter available for the Python plugin.");
+    window.openFile(python);
     create->trigger();
+    emit menu->aboutToShow();
+    create = menu->findChild<QAction *>(QStringLiteral("newTemporaryEnvironment_python"));
     QVERIFY(!create->isEnabled());                                    // one at a time
     QTRY_VERIFY_WITH_TIMEOUT(remove->isEnabled()
                              && !window.statusBar()->currentMessage().startsWith(QStringLiteral("Creating")), 120000);
@@ -3116,6 +3122,8 @@ void EditorTests::temporaryEnvironmentIsBackedByThePlugin()
     QVERIFY(!created.isEmpty());
     const QString environment = QDir::temp().filePath(created.first() + QStringLiteral("/env"));
     QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(environment + QStringLiteral("/pyvenv.cfg")), 120000);
+    emit menu->aboutToShow();
+    create = menu->findChild<QAction *>(QStringLiteral("newTemporaryEnvironment_python"));
     QVERIFY(!create->isEnabled());                                    // already active
 
     // Run now uses the environment's interpreter.
@@ -3125,7 +3133,8 @@ void EditorTests::temporaryEnvironmentIsBackedByThePlugin()
     remove->trigger();                                                // the folder goes away with it
     QVERIFY(!QFileInfo::exists(environment));
     QVERIFY(!remove->isEnabled());
-    QVERIFY(create->isEnabled());
+    emit menu->aboutToShow();
+    QVERIFY(menu->findChild<QAction *>(QStringLiteral("newTemporaryEnvironment_python"))->isEnabled());
 }
 
 void EditorTests::todoTxtParsesAndEdits()

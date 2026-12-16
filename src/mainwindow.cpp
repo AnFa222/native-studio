@@ -1312,6 +1312,15 @@ void MainWindow::createActions()
     m_runAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_F5));
     m_runAction->setVisible(false);
     fileMenu->addSeparator();
+    // Always available: the submenu lists the languages whose plugins can make a throwaway environment.
+    m_tempEnvMenu = fileMenu->addMenu(tr("New Temporary Environment"));
+    m_tempEnvMenu->setObjectName(QStringLiteral("newTemporaryEnvironmentMenu"));
+    connect(m_tempEnvMenu, &QMenu::aboutToShow, this, &MainWindow::rebuildTemporaryEnvironmentMenu);
+    rebuildTemporaryEnvironmentMenu();
+    m_tempEnvDeleteAction = fileMenu->addAction(tr("Delete Temporary Environment"), this, &MainWindow::deleteTemporaryEnvironment);
+    m_tempEnvDeleteAction->setObjectName(QStringLiteral("deleteTemporaryEnvironmentAction"));
+    m_tempEnvDeleteAction->setEnabled(false);
+    fileMenu->addSeparator();
     auto *exitAction = fileMenu->addAction(tr("E&xit"), this, &QWidget::close);
     exitAction->setShortcut(QKeySequence::Quit);
 
@@ -1480,13 +1489,6 @@ void MainWindow::createActions()
                                                      this, &MainWindow::newPowerShellTerminal);
     powerShellAction->setObjectName(QStringLiteral("newPowerShellTerminalAction"));
 #endif
-    terminalMenu->addSeparator();
-    m_tempEnvAction = terminalMenu->addAction(tr("New Temporary Environment"), this, &MainWindow::createTemporaryEnvironment);
-    m_tempEnvAction->setObjectName(QStringLiteral("newTemporaryEnvironmentAction"));
-    m_tempEnvDeleteAction = terminalMenu->addAction(tr("Delete Temporary Environment"), this, &MainWindow::deleteTemporaryEnvironment);
-    m_tempEnvDeleteAction->setObjectName(QStringLiteral("deleteTemporaryEnvironmentAction"));
-    m_tempEnvDeleteAction->setEnabled(false);
-    updateTemporaryEnvironmentActions();
     auto *preferencesAction = settingsMenu->addAction(tr("Preferences…"), this, [this] {
         SettingsDialog dialog(m_languageManager, m_extensionManager, this);
         connect(&dialog, &SettingsDialog::checkForUpdatesRequested, this, [this] {
@@ -2615,38 +2617,44 @@ void MainWindow::startBuild(bool thenRun)
 
 void MainWindow::updateTemporaryEnvironmentActions()
 {
-    if (!m_tempEnvAction) return;
-    const auto *editor = currentEditor();
-    const QString path = editor ? editor->filePath() : QString{};
-    const auto *provider = path.isEmpty() ? nullptr : m_languageManager->environmentProvider(path);
-    const bool creating = m_tempEnvProcess && m_tempEnvProcess->state() != QProcess::NotRunning;
-    // Enabled only when the active file's language plugin can make an environment and its tooling is there.
-    const bool available = provider && provider->createEnvironment(QStringLiteral("x")).isValid();
-    m_tempEnvAction->setEnabled(available && !creating && !m_tempEnvDir);
-    if (m_tempEnvDir)
-        m_tempEnvAction->setToolTip(tr("A temporary %1 is already active. Delete it first.").arg(m_tempEnvLanguage));
-    else if (path.isEmpty())
-        m_tempEnvAction->setToolTip(tr("Open a file first: the environment is made by the plugin for its language."));
-    else if (!provider)
-        m_tempEnvAction->setToolTip(tr("The %1 plugin does not support temporary environments.")
-                                        .arg(m_languageManager->languageForFile(path)));
-    else if (!available)
-        m_tempEnvAction->setToolTip(tr("The tools for a %1 are not installed.").arg(provider->environmentName()));
-    else
-        m_tempEnvAction->setToolTip(tr("Create a throwaway %1, activate it in the terminal and run files in it.")
-                                        .arg(provider->environmentName()));
-    m_tempEnvAction->setStatusTip(m_tempEnvAction->toolTip());
     if (m_tempEnvDeleteAction) m_tempEnvDeleteAction->setEnabled(m_tempEnvDir != nullptr);
+    if (m_tempEnvMenu) m_tempEnvMenu->setEnabled(true);                 // always available; entries explain themselves
 }
 
-void MainWindow::createTemporaryEnvironment()
+// One entry per language whose plugin supports temporary environments (the menu's arrow opens this list).
+void MainWindow::rebuildTemporaryEnvironmentMenu()
 {
-    auto *editor = currentEditor();
-    if (!editor || editor->filePath().isEmpty() || m_tempEnvDir) return;
-    const QString path = editor->filePath();
-    auto *provider = m_languageManager->environmentProvider(path);
+    if (!m_tempEnvMenu) return;
+    m_tempEnvMenu->clear();
+    const bool busy = m_tempEnvDir != nullptr || (m_tempEnvProcess && m_tempEnvProcess->state() != QProcess::NotRunning);
+    const auto providers = m_languageManager->environmentProviders();
+    for (const auto &entry : providers) {
+        const QString language = entry.first;
+        LanguageEnvironmentProvider *provider = entry.second;
+        auto *action = m_tempEnvMenu->addAction(language);
+        action->setObjectName(QStringLiteral("newTemporaryEnvironment_%1").arg(language.toLower().remove(QLatin1Char(' '))));
+        const bool toolsFound = provider->createEnvironment(QStringLiteral("x")).isValid();
+        action->setEnabled(toolsFound && !busy);
+        if (m_tempEnvDir) action->setToolTip(tr("A temporary environment is already active. Delete it first."));
+        else if (!toolsFound) action->setToolTip(tr("The tools for a %1 are not installed.").arg(provider->environmentName()));
+        else action->setToolTip(tr("Create a throwaway %1, activate it in the terminal and run files in it.")
+                                    .arg(provider->environmentName()));
+        action->setStatusTip(action->toolTip());
+        connect(action, &QAction::triggered, this, [this, language] { createTemporaryEnvironment(language); });
+    }
+    if (providers.isEmpty()) {
+        auto *none = m_tempEnvMenu->addAction(tr("No installed plugin supports temporary environments"));
+        none->setObjectName(QStringLiteral("noTemporaryEnvironmentSupport"));
+        none->setEnabled(false);
+    }
+}
+
+void MainWindow::createTemporaryEnvironment(const QString &language)
+{
+    if (m_tempEnvDir) return;
+    auto *provider = m_languageManager->environmentProviderForLanguage(language);
     if (!provider) {
-        statusBar()->showMessage(tr("This language's plugin does not support temporary environments."), 4000);
+        statusBar()->showMessage(tr("The %1 plugin does not support temporary environments.").arg(language), 4000);
         return;
     }
     auto directory = std::make_unique<QTemporaryDir>(QDir::temp().filePath(QStringLiteral("NativeStudioEnv-XXXXXX")));
@@ -2655,16 +2663,18 @@ void MainWindow::createTemporaryEnvironment()
         return;
     }
     const QString target = directory->filePath(QStringLiteral("env"));
-    const RunConfiguration configuration = provider->createEnvironment(target);
+    QDir().mkpath(target);
+    RunConfiguration configuration = provider->createEnvironment(target);
     if (!configuration.isValid()) {
         statusBar()->showMessage(tr("The tools for a %1 are not installed.").arg(provider->environmentName()), 4000);
         return;
     }
-    const QString language = m_languageManager->languageForFile(path);
+    if (configuration.workingDirectory.isEmpty()) configuration.workingDirectory = target;
     m_tempEnvDir = std::move(directory);
     m_tempEnvLanguage = language;
     m_tempEnvProcess = new QProcess(this);
     m_tempEnvProcess->setProcessChannelMode(QProcess::MergedChannels);
+    m_tempEnvProcess->setWorkingDirectory(configuration.workingDirectory);
     statusBar()->showMessage(tr("Creating a temporary %1…").arg(provider->environmentName()));
     connect(m_tempEnvProcess, &QProcess::finished, this, [this, provider, target, language](int code, QProcess::ExitStatus status) {
         const QString output = QString::fromLocal8Bit(m_tempEnvProcess->readAll());
@@ -2708,7 +2718,6 @@ void MainWindow::deleteTemporaryEnvironment()
 
 void MainWindow::updateRunAction()
 {
-    updateTemporaryEnvironmentActions();
     if (!m_runAction) return;
     const auto *editor = currentEditor();
     const bool supported = editor && !editor->filePath().isEmpty()

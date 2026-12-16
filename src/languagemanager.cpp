@@ -279,6 +279,22 @@ LanguageEnvironmentProvider *LanguageManager::environmentProvider(const QString 
     return nullptr;
 }
 
+QList<QPair<QString, LanguageEnvironmentProvider *>> LanguageManager::environmentProviders() const
+{
+    QList<QPair<QString, LanguageEnvironmentProvider *>> result;
+    for (const auto &loaded : m_plugins)
+        if (auto *provider = qobject_cast<LanguageEnvironmentProvider *>(loaded.instance))
+            result.push_back({loaded.plugin->languageName(), provider});
+    return result;
+}
+
+LanguageEnvironmentProvider *LanguageManager::environmentProviderForLanguage(const QString &languageName) const
+{
+    for (const auto &entry : environmentProviders())
+        if (entry.first == languageName) return entry.second;
+    return nullptr;
+}
+
 CommentSyntax LanguageManager::commentSyntax(const QString &filePath) const
 {
     auto *plugin = m_byExtension.value(QFileInfo(filePath).suffix().toLower(), nullptr);
