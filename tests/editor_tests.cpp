@@ -3130,8 +3130,16 @@ void EditorTests::temporaryEnvironmentIsBackedByThePlugin()
     QVERIFY(window.activeFilePath().contains(QStringLiteral("NativeStudioEnv-")));
     QVERIFY(window.projectDirectory().contains(QStringLiteral("NativeStudioEnv-")));
     QVERIFY(activeEditorOf(window)->toPlainText().contains(QStringLiteral("Hello")));
-    auto *corner = window.findChild<QToolButton *>(QStringLiteral("runCornerButton"));   // Run, top right
-    QVERIFY(corner != nullptr && !corner->isHidden());
+    auto *actionBar = window.findChild<QToolBar *>(QStringLiteral("editorActionBar"));   // end of the tab bar
+    QVERIFY(actionBar != nullptr);
+    auto *runAction = window.findChild<QAction *>(QStringLiteral("runCurrentFileAction"));
+    QVERIFY(actionBar->actions().contains(runAction) && runAction->isVisible());
+    // An extension's button joins the same strip (the add_editor_action API).
+    auto *extraAction = qobject_cast<QAction *>(window.addExtensionEditorAction(QStringLiteral("Todo"), QStringLiteral("Show the todo list"), [] {}));
+    QVERIFY(extraAction != nullptr && actionBar->actions().contains(extraAction));
+    window.show(); QTest::qWait(300);
+    QVERIFY(actionBar->widgetForAction(runAction) != nullptr && actionBar->widgetForAction(runAction)->isVisibleTo(actionBar));
+
     activeEditorOf(window)->moveCursor(QTextCursor::End);
     activeEditorOf(window)->insertPlainText(QStringLiteral("print('typed, never saved by hand')\n"));
     QVERIFY(activeEditorOf(window)->document()->isModified());

@@ -1400,14 +1400,8 @@ void MainWindow::createActions()
     manageExtensionsAction->setObjectName(QStringLiteral("manageExtensionsAction"));
     m_extensionsMenu->addSeparator();
     runMenu->addAction(m_runAction);
-    // The Run button sits at the top right of the window (in the menu bar), not in a bar of its own.
-    m_runCornerButton = new QToolButton(menuBar());
-    m_runCornerButton->setObjectName(QStringLiteral("runCornerButton"));
-    m_runCornerButton->setDefaultAction(m_runAction);
-    m_runCornerButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    m_runCornerButton->setAutoRaise(true);
-    m_runCornerButton->setVisible(false);
-    menuBar()->setCornerWidget(m_runCornerButton, Qt::TopRightCorner);
+    // Run lives at the end of the editor tab bar, like the other editor actions (see addEditorTitleAction).
+    addEditorTitleAction(m_runAction);
     m_buildAction = runMenu->addAction(tr("Build Current File"), this, &MainWindow::buildCurrentFile);
     m_buildAction->setObjectName(QStringLiteral("buildCurrentFileAction"));
     m_buildAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+B")));
@@ -1812,11 +1806,27 @@ QList<QTabWidget *> MainWindow::editorGroups() const
     return groups;
 }
 
+static void addToEditorActionBar(QToolBar *bar, QAction *action);
+
 void MainWindow::configureEditorGroup(QTabWidget *tabs)
 {
     tabs->setTabsClosable(false);
     tabs->setMovable(true);
     tabs->setDocumentMode(true);
+    {   // The strip of buttons at the right end of the tab bar.
+        auto *bar = new QToolBar(tabs);
+        bar->setObjectName(QStringLiteral("editorActionBar"));
+        bar->setMovable(false);
+        bar->setIconSize(QSize(18, 18));
+        bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        bar->setStyleSheet(QStringLiteral(
+            "QToolBar#editorActionBar { background: transparent; border: 0; padding: 0 6px; spacing: 2px; } "
+            "QToolBar#editorActionBar QToolButton { padding: 2px 6px; border-radius: 4px; }"));
+        for (const auto &action : m_editorTitleActions)
+            if (action) addToEditorActionBar(bar, action);
+        tabs->setCornerWidget(bar, Qt::TopRightCorner);
+        m_editorActionBars.push_back(bar);
+    }
     if (auto *fileTabs = dynamic_cast<FileTabWidget *>(tabs)) {
         fileTabs->fileTabBar()->setPathProvider([this, tabs](int index) {
             const auto *editor = editorAt(tabs, index);
@@ -2809,7 +2819,6 @@ void MainWindow::updateRunAction()
     const bool supported = editor && !editor->filePath().isEmpty()
         && m_languageManager->runConfiguration(editor->filePath()).isValid();
     m_runAction->setVisible(supported);
-    if (m_runCornerButton) m_runCornerButton->setVisible(supported);
     if (m_buildAction) {
         const bool buildable = editor && !editor->filePath().isEmpty()
             && m_languageManager->buildProvider(editor->filePath()) != nullptr
@@ -2820,14 +2829,14 @@ void MainWindow::updateRunAction()
 
 QIcon MainWindow::createRunIcon()
 {
-    QPixmap pixmap(24, 24);
+    QPixmap pixmap(32, 32);
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
     painter.setBrush(QColor(QStringLiteral("#3fb950")));
     QPolygonF triangle;
-    triangle << QPointF(7.0, 4.0) << QPointF(19.0, 12.0) << QPointF(7.0, 20.0);
+    triangle << QPointF(9.0, 5.0) << QPointF(26.0, 16.0) << QPointF(9.0, 27.0);
     painter.drawPolygon(triangle);
     return QIcon(pixmap);
 }
@@ -4191,6 +4200,33 @@ QObject *MainWindow::addExtensionMenuAction(const QString &menuTitle, const QStr
     if (!target) target = menuBar()->addMenu(menuTitle);
     QAction *action = target->addAction(title);
     connect(action, &QAction::triggered, this, [run = std::move(run)] { run(); });
+    return action;
+}
+
+// Run is just the green triangle (its tooltip names it); other buttons show their text.
+static void addToEditorActionBar(QToolBar *bar, QAction *action)
+{
+    bar->addAction(action);
+    if (auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(action))) {
+        button->setToolButtonStyle(action->icon().isNull() ? Qt::ToolButtonTextOnly : Qt::ToolButtonIconOnly);
+        button->setAutoRaise(true);
+    }
+}
+
+void MainWindow::addEditorTitleAction(QAction *action)
+{
+    if (!action) return;
+    m_editorTitleActions.push_back(action);
+    for (const auto &bar : m_editorActionBars)
+        if (bar) addToEditorActionBar(bar, action);
+}
+
+QObject *MainWindow::addExtensionEditorAction(const QString &title, const QString &tooltip, std::function<void()> run)
+{
+    auto *action = new QAction(title, this);
+    action->setToolTip(tooltip.isEmpty() ? title : tooltip);
+    connect(action, &QAction::triggered, this, [run = std::move(run)] { run(); });
+    addEditorTitleAction(action);
     return action;
 }
 

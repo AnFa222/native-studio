@@ -177,6 +177,7 @@ ExtensionManager::ExtensionManager(MainWindow *window, QMenu *extensionsMenu, QO
     m_hostApi.register_provider = &ExtensionManager::hostRegisterProvider;
     m_hostApi.terminal_send = &ExtensionManager::hostTerminalSend;
     m_hostApi.terminal_read = &ExtensionManager::hostTerminalRead;
+    m_hostApi.add_editor_action = &ExtensionManager::hostAddEditorAction;
 }
 
 ExtensionManager::~ExtensionManager()
@@ -270,7 +271,7 @@ bool ExtensionManager::readManifest(const QString &path, bool bundled,
         QStringLiteral("ui.filedecorations"), QStringLiteral("editor.debug"),
         QStringLiteral("editor.decorate"), QStringLiteral("ui.menus"), QStringLiteral("ui.statusbar"),
         QStringLiteral("filesystem.write"), QStringLiteral("editor.providers"),
-        QStringLiteral("terminal.write"), QStringLiteral("terminal.read")
+        QStringLiteral("terminal.write"), QStringLiteral("terminal.read"), QStringLiteral("ui.editoractions")
     };
     const QJsonValue permissionValue = object.value(QStringLiteral("permissions"));
     if (!permissionValue.isUndefined() && !permissionValue.isArray()) {
@@ -1603,6 +1604,7 @@ QString ExtensionManager::describePermission(const QString &permission)
         {QStringLiteral("ui.commands"), QObject::tr("Add commands to the Command Palette and menus")},
         {QStringLiteral("ui.views"), QObject::tr("Show its own panels and tabs")},
         {QStringLiteral("ui.menus"), QObject::tr("Add items to menus")},
+        {QStringLiteral("ui.editoractions"), QObject::tr("Add buttons to the editor tab bar")},
         {QStringLiteral("ui.statusbar"), QObject::tr("Show items in the status bar")},
         {QStringLiteral("ui.filedecorations"), QObject::tr("Mark files in the Explorer (modified, new, ...)")},
         {QStringLiteral("editor.read"), QObject::tr("Read the open document, cursor and symbols")},
@@ -1919,6 +1921,28 @@ int32_t ExtensionManager::hostTerminalSend(void *hostContext, NsStringView line)
     return manager && manager->m_window && !manager->m_shuttingDown
         && manager->hasPermission(owner, QStringLiteral("terminal.write"))
         && manager->m_window->terminalSendLine(fromView(line)) ? 1 : 0;
+}
+
+int32_t ExtensionManager::hostAddEditorAction(void *hostContext, NsExtensionHandle extension, NsStringView title,
+                                              NsStringView tooltip, NsStringView commandId)
+{
+    auto *contextOwner = static_cast<LoadedExtension *>(hostContext);
+    auto *manager = contextOwner ? contextOwner->manager : nullptr;
+    auto *owner = static_cast<LoadedExtension *>(extension);
+    if (!manager || !manager->m_window || manager->m_shuttingDown || owner != contextOwner
+        || !manager->hasPermission(owner, QStringLiteral("ui.editoractions"))) return 0;
+    const QString actionTitle = fromView(title).trimmed();
+    const QString command = fromView(commandId).trimmed();
+    if (actionTitle.isEmpty() || !manager->findCommand(owner, command)) return 0;
+    QObject *action = manager->m_window->addExtensionEditorAction(actionTitle, fromView(tooltip), [manager, command] {
+        manager->runCommand(command);
+    });
+    if (!action) return 0;
+    auto contribution = std::make_unique<Contribution>();
+    contribution->owner = owner;
+    contribution->object = action;
+    manager->m_contributions.push_back(std::move(contribution));
+    return 1;
 }
 
 size_t ExtensionManager::hostTerminalRead(void *hostContext, char *buffer, size_t capacity)

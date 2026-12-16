@@ -81,6 +81,7 @@ public:
     // Contributions from extensions (the caller owns nothing: the returned objects are deleted by the
     // extension manager when the extension unloads).
     QObject *addExtensionMenuAction(const QString &menu, const QString &title, std::function<void()> run);
+    QObject *addExtensionEditorAction(const QString &title, const QString &tooltip, std::function<void()> run);
     QObject *addExtensionStatusItem(const QString &text, const QString &tooltip, std::function<void()> run);
     bool writeExtensionProjectFile(const QString &path, const QString &text);
     bool terminalSendLine(const QString &line);
@@ -239,7 +240,9 @@ private:
     QDockWidget *m_draggedDock = nullptr;
     QPoint m_dockDragOffset;
     ProjectSearchWidget *m_projectSearch = nullptr;
-    QToolButton *m_runCornerButton = nullptr;
+    QList<QPointer<QToolBar>> m_editorActionBars;      // the button strip at the end of each editor tab bar
+    QList<QPointer<QAction>> m_editorTitleActions;
+    void addEditorTitleAction(QAction *action);
     QAction *m_runAction = nullptr;
     QAction *m_closeProjectAction = nullptr;
     QWidget *m_findBar = nullptr;
