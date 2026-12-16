@@ -138,7 +138,7 @@ QList<Fix> forDiagnostic(const QString &filePath, const QString &message,
                                  {{line, endOfCode(text), 0, closer}}});
             const int lastLine = lines.size() - 1;
             fixes.push_back({QStringLiteral("Insert '%1' at end of file").arg(closer),
-                             {{lastLine, lineText(lines, lastLine).size(), 0,
+                             {{lastLine, int(lineText(lines, lastLine).size()), 0,
                                (lineText(lines, lastLine).isEmpty() ? QString{} : QStringLiteral("\n")) + closer}}});
         }
     }
@@ -164,7 +164,7 @@ QList<Fix> forDiagnostic(const QString &filePath, const QString &message,
     if (message.contains(QStringLiteral("missing #endif"))) {
         const int lastLine = lines.size() - 1;
         fixes.push_back({QStringLiteral("Add #endif at end of file"),
-                         {{lastLine, lineText(lines, lastLine).size(), 0,
+                         {{lastLine, int(lineText(lines, lastLine).size()), 0,
                            (lineText(lines, lastLine).isEmpty() ? QString{} : QStringLiteral("\n")) + QStringLiteral("#endif")}}});
     }
 
@@ -175,7 +175,7 @@ QList<Fix> forDiagnostic(const QString &filePath, const QString &message,
     if (match.hasMatch()) {
         const int lastLine = lines.size() - 1;
         fixes.push_back({QStringLiteral("Insert </%1> at end of file").arg(match.captured(1)),
-                         {{lastLine, lineText(lines, lastLine).size(), 0,
+                         {{lastLine, int(lineText(lines, lastLine).size()), 0,
                            (lineText(lines, lastLine).isEmpty() ? QString{} : QStringLiteral("\n"))
                                + QStringLiteral("</%1>").arg(match.captured(1))}}});
     }
